@@ -5569,6 +5569,13 @@ index 8197bb4..1634367 100644
      .lifecycle(rex::cvar::Lifecycle::kInitOnly);
  // Apple Silicon / MoltenVK does not expose geometryShader or fillModeNonSolid;
  // default both to false on macOS so the device can still be selected.
+@@ -39,3 +39,5 @@
+-REXCVAR_DEFINE_BOOL(vulkan_require_fill_mode_non_solid, !REX_PLATFORM_MAC, "UI/Vulkan",
++// Android: Mali system drivers (G615, G720) do not expose fillModeNonSolid; the native renderer
++// draws the frame there, and the emulated GPU falls back to solid fill for line/point modes.
++REXCVAR_DEFINE_BOOL(vulkan_require_fill_mode_non_solid, !REX_PLATFORM_MAC && !REX_PLATFORM_ANDROID, "UI/Vulkan",
+                     "Require fillModeNonSolid support for Vulkan GPU emulation (disable to "
+                     "allow fallback to solid fill for line/point polygon modes)")
 @@ -91,6 +95,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
  
    VkPhysicalDeviceFeatures supported_features = {};

@@ -20,7 +20,9 @@ SDL_JAVA=$ROOT/rexglue-sdk/thirdparty/sdl3/android-project/app/src/main/java
 BT=$ANDROID_HOME/build-tools/36.0.0
 JAR=$ANDROID_HOME/platforms/android-36/android.jar
 NDK_LIBCXX=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
-KEY=$HOME/android-tools/debug.keystore
+# Stable debug key committed in the repo: every CI/local build has the same signature, so a new APK
+# installs over the previous one (no uninstall, no lost app data). GTAV_KEYSTORE overrides it.
+KEY=${GTAV_KEYSTORE:-$ROOT/tools/android/debug.keystore}
 
 mkdir -p "$OUT"
 cd "$OUT"

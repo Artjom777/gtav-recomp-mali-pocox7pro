@@ -675,6 +675,12 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   `GTAV_GPU_DRIVER=panvk`; `plume_vulkan.cpp` opens that loader and calls `volkInitializeCustom`.
   Without the libraries or with `GTAV_GPU_DRIVER=system`, profile `poco-x7-system` uses the system
   driver and loader. `build_apk.sh` bundles both PanVK libraries (`PANVK=0` skips them).
+- Mali `fillModeNonSolid`: the system Mali-G720/G615 drivers do not expose it, so the SDK patch
+  now defaults `vulkan_require_fill_mode_non_solid` to false on Android (like macOS). Without this
+  the device was rejected before the GPU profile was selected (`Couldn't choose a compatible
+  Vulkan physical device`, `C0000001`), as seen on POCO X7 Pro (`2412DPC0AG`, Mali-G720 MC7).
+- Signing: `build_apk.sh` uses the committed `tools/android/debug.keystore` (or `GTAV_KEYSTORE`),
+  so CI and local builds share one signature and each new APK installs over the old one.
 - Host checks: `tools/android/test_gpu_profiles.sh`. GitHub Actions `.github/workflows/build.yml`
   builds the full release APK on the v0.6.0 base (SDK, release layout, XenosRecomp, the phone build
   tools, PanVK + loader, signed APK artifact). It uses the official v0.5.0 APK's clang/lld/DXC
