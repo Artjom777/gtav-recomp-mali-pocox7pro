@@ -696,9 +696,11 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   begun outside a render pass).
 - **`stack corruption detected (-fstack-protector)` in `gtav-record`** (SIGABRT inside
   `libGLES_mali.so` right after the G-buffer clear, 4 render targets): the mt6899 driver's
-  `vkCmdSetViewport`/`vkCmdSetScissor` handlers write past a stack buffer when called with more
-  than one viewport/scissor at once. `plume-gtav.patch` now issues one call per element
-  (`vkCmdSetViewport(vk, i, 1, ...)` / `vkCmdSetScissor(vk, i, 1, ...)`).
+  `vkCmdSetViewport`/`vkCmdSetScissor` helpers copy into a one-element stack buffer at index
+  `firstViewport+i` (ignoring the buffer size), so count > 1 or firstViewport != 0 overflows
+  it. `plume-gtav.patch` now sets only element 0 with count 1 (`vkCmdSetViewport(vk, 0, 1, ...)`
+  / `vkCmdSetScissor(vk, 0, 1, ...)`); GTA V uses the same viewport/scissor for all render
+  targets and no shader uses the viewport index.
 - Note: `/sdcard/Android/data/com.gtavrecomp.app/files/data/logs/gtav.log` is the log
   (`files/logs/gtav.log` no longer exists); `cmd activity`/`cmd package` fail with
   "Failed transaction" under KernelSU root, `monkey -p com.gtavrecomp.app -c
