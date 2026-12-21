@@ -140,8 +140,18 @@ on the phone stay.
 
 ## Android
 
-Needs a recent **Snapdragon** phone (tested: Galaxy S23 FE, Snapdragon 8 Gen 1) with about 40 GB
-free during setup.
+Needs a recent 64-bit **Vulkan** phone (Android 11 / API 30 or newer) with about 40 GB free
+during setup. Tested on Galaxy S23 FE (Snapdragon 8 Gen 1 / Adreno 730).
+
+- **POCO X7 Pro** (Dimensity 8400-Ultra, Mali-G720 MC7): uses the phone's ARM system Vulkan driver;
+  DXT/BC textures are decoded on the CPU and the Android shader fixes are applied.
+- **POCO X7** (Dimensity 7300-Ultra, Mali-G615 MC2): uses the bundled **Mesa PanVK custom
+  driver** (`libvulkan_panfrost.so` + a private Khronos Vulkan loader) automatically; it falls back
+  to the system driver if the libraries are missing or `env:GTAV_GPU_DRIVER=system` is put in
+  `args.txt`. The APK build fetches/builds these two libraries (`tools/android/fetch_panvk.sh`,
+  `tools/android/build_panvk_loader.sh`; `PANVK=0` skips them).
+- Other Mali phones (for example Mali-G615/G720 in other models) get the Mali rules with their
+  system driver. `GTAV_GPU_PROFILE` / `GTAV_GPU_DRIVER` in `args.txt` can override the choice.
 
 1. **Install and play the game on your computer first, for a while** (as for iPhone).
 2. **Build for Android** in the setup window (or `--android`). You get

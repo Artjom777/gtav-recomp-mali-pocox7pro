@@ -5,6 +5,8 @@
 # RELEASE=1: the public APK with no game code (build/android-dll, GTAV_GAME_DLL=ON: the libmain.so
 # shim + libgtav_fast.so; the player's libgtav_game.so comes from the PC's Build for Android), not
 # debuggable -> build/android/apk/gtav-recomp-release.apk
+# PANVK=0 skips the POCO X7 custom driver (Mesa PanVK + private Vulkan loader) and packs only the
+# system-driver build. By default both libraries are fetched/built and bundled in the APK.
 set -e
 source ~/android-tools/env.sh
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -20,6 +22,13 @@ KEY=$HOME/android-tools/debug.keystore
 mkdir -p "$OUT"
 cd "$OUT"
 rm -rf classes stage && mkdir -p classes stage/lib/arm64-v8a
+
+if [ "${PANVK:-1}" != 0 ]; then
+  PANVK_DIR=$ROOT/build/android/panvk
+  "$ROOT/tools/android/fetch_panvk.sh" "$PANVK_DIR"
+  "$ROOT/tools/android/build_panvk_loader.sh" "${PANVK_JOBS:-4}"
+  LIBS+=("$PANVK_DIR/libvulkan_panvk_loader.so" "$PANVK_DIR/libvulkan_panfrost.so")
+fi
 
 javac --release 17 -nowarn -classpath "$JAR" -d classes \
   $(find "$SDL_JAVA" "$APP/java" -name '*.java') 2>&1 | grep -v "^Note:" || true

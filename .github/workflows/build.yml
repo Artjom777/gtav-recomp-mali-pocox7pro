@@ -1,0 +1,40 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host checks (GPU profiles and Android scripts)
+        run: |
+          chmod +x tools/android/*.sh
+          tools/android/test_gpu_profiles.sh
+          bash -n tools/android/build_apk.sh tools/android/fetch_panvk.sh tools/android/build_panvk_loader.sh tools/android/test_gpu_profiles.sh
+          python3 -m py_compile tools/android/lower_int64.py tools/android/ubo_constants.py tools/android/lower_header.py
+
+      - name: Fetch PanVK custom driver (POCO X7)
+        run: tools/android/fetch_panvk.sh
+
+      - name: Build Vulkan loader for the PanVK custom driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-}"
+          fi
+          if [ -z "$ANDROID_NDK_HOME" ]; then
+            for d in "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/*; do
+              [ -d "$d" ] && export ANDROID_NDK_HOME="$d"
+            done
+          fi
+          test -n "$ANDROID_NDK_HOME" || { echo "No Android NDK on the runner" >&2; exit 1; }
+          echo "NDK: $ANDROID_NDK_HOME"
+          tools/android/build_panvk_loader.sh 2
+          ls -lh build/android/panvk
+          file build/android/panvk/libvulkan_panvk_loader.so build/android/panvk/libvulkan_panfrost.so || true

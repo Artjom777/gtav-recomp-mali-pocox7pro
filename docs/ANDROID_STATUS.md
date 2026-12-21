@@ -152,3 +152,34 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   tools/native/count_squares.py, tools/android/walk_squares.sh --ab (live A/B in one walk).
 - Final sustained run (cool start to 44 C battery, GPU 317-492 MHz): 24-36 fps, mostly 26-35.
 - Measured off: load-op clears, record thread, coarse shading (available as cvars).
+
+## 12-21: POCO X7 Pro and POCO X7 (Mali) support
+
+- New GPU/device profile table: `gtav/src/native/gpu_profile.{h,cpp}`. It is selected after the
+  Vulkan device is created, from `VkPhysicalDeviceProperties.deviceName` and the phone model/SoC
+  that `GameActivity` passes in `GTAV_DEVICE_MODEL` / `GTAV_SOC_MODEL`. Log line: `GPU profile: ...`.
+- **POCO X7 Pro** (Dimensity 8400-Ultra, Mali-G720 MC7, Android 16, ARM driver r49p1): profile
+  `poco-x7-pro`, system Vulkan driver. `textureCompressionBC=false` on this driver, so BC1/2/3/4/5
+  textures are decoded on the CPU (`gpu_profile::DecodeBC()` in `textures.cpp`, previously only on
+  iOS). Shader fixes (UBO constants, 64-bit integer lowering, CPU rect lists, no float32 linear
+  filtering, zeroed new targets, 0.75 render scale) apply as on Adreno and are valid SPIR-V for
+  Mali (uvec2 lowering, UBO set 4).
+- **POCO X7** (Dimensity 7300-Ultra, Mali-G615 MC2, ARM driver r44p1): profile `poco-x7`,
+  **Mesa PanVK custom driver** (`Mesa 26.3.0-panvk.8`, `libvulkan_panfrost.so` from
+  MineGraph-bilibili/panvk-Android, SHA-256 of the zip and `.so` checked by `fetch_panvk.sh`).
+  PanVK is an ICD, not a loader: `build_panvk_loader.sh` builds Khronos Vulkan-Loader
+  `vulkan-sdk-1.4.341.0` for Android arm64-v8a as `libvulkan_panvk_loader.so` (one CMake
+  platform patch in `tools/android/patches/vulkan-loader-android.patch`; the loader already has
+  Android WSI code); `build_apk.sh` packs both libraries. On a POCO X7 `GameActivity.configurePocoX7Driver()` writes
+  `files/panvk_icd.json`, sets `GTAV_VULKAN_LOADER`, `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` and
+  `GTAV_GPU_DRIVER=panvk`; the `plume_vulkan.cpp` patch opens that loader with `dlopen` and calls
+  `volkInitializeCustom(vkGetInstanceProcAddr)`. If the libraries are absent or
+  `GTAV_GPU_DRIVER=system` is set, profile `poco-x7-system` keeps the system driver/loader.
+- Other phones: `GTAV_GPU_PROFILE` (id) or `GTAV_GPU_DRIVER` (`system` / `panvk`) in `args.txt`
+  override the automatic choice. `poco-x7-pro` / `poco-x7` / `mali-g720` / `mali-g615` / `adreno`
+  / `generic` are valid ids.
+- Host checks: `tools/android/test_gpu_profiles.sh` (g++) compiles the profile table and tests the
+  POCO X7 Pro, POCO X7 (PanVK and fallback), Mali-G720, Mali-G615, Adreno and override cases.
+  GitHub Actions `.github/workflows/build.yml` runs the host checks, fetches PanVK, builds the
+  private Vulkan loader and lists both libraries. A full APK build still needs the Android SDK,
+  NDK and JDK on the build machine (`tools/android/build_apk.sh`); no device test was done here.

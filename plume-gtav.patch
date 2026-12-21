@@ -212,12 +212,16 @@ diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
 index 4fdc4bf..fe25401 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -11,7 +11,16 @@
+@@ -11,7 +11,20 @@
  #include "plume_vulkan.h"
  
  #include <algorithm>
 +#include <chrono>
  #include <cmath>
++#if defined(__ANDROID__)
++#   include <dlfcn.h>
++#   include <cstring>
++#endif
 +#if defined(__APPLE__)
 +#   include <TargetConditionals.h>
 +#   if TARGET_OS_IPHONE
@@ -915,7 +919,7 @@ index 4fdc4bf..fe25401 100644
      void VulkanDevice::setBottomLevelASBuildInfo(RenderBottomLevelASBuildInfo &buildInfo, const RenderBottomLevelASMesh *meshes, uint32_t meshCount, bool preferFastBuild, bool preferFastTrace) {
          assert(meshes != nullptr);
          assert(meshCount > 0);
-@@ -4463,6 +4818,11 @@ namespace plume {
+@@ -4463,6 +4822,11 @@ namespace plume {
      void VulkanDevice::release() {
          nullBuffer = nullptr; // force destruction before destroying allocator
  
@@ -927,7 +931,7 @@ index 4fdc4bf..fe25401 100644
          if (allocator != VK_NULL_HANDLE) {
              vmaDestroyAllocator(allocator);
              allocator = VK_NULL_HANDLE;
-@@ -4495,7 +4855,27 @@ namespace plume {
+@@ -4495,7 +4859,48 @@ namespace plume {
  #else
      VulkanInterface::VulkanInterface() {
  #endif
@@ -949,13 +953,34 @@ index 4fdc4bf..fe25401 100644
 +                }
 +            }
 +        }
++#elif defined(__ANDROID__)
++        // POCO X7 custom driver: open the private Khronos Vulkan loader shipped in the APK. That
++        // loader reads VK_DRIVER_FILES, which GameActivity points at the PanVK ICD in the APK.
++        // GTAV_GPU_DRIVER=system keeps the phone's own Vulkan driver and loader.
++        VkResult res = VK_ERROR_INITIALIZATION_FAILED;
++        const char *loaderPath = std::getenv("GTAV_VULKAN_LOADER");
++        const char *driver = std::getenv("GTAV_GPU_DRIVER");
++        const bool useCustom = loaderPath && loaderPath[0] &&
++            !(driver && (std::strcmp(driver, "system") == 0 || std::strcmp(driver, "arm") == 0 ||
++                         std::strcmp(driver, "stock") == 0));
++        if (useCustom) {
++            void *lib = dlopen(loaderPath, RTLD_NOW | RTLD_LOCAL);
++            auto gipa = lib ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr")) : nullptr;
++            if (gipa) {
++                volkInitializeCustom(gipa);
++                res = VK_SUCCESS;
++            } else {
++                fprintf(stderr, "GTAV_VULKAN_LOADER: cannot open %s, using the system Vulkan loader\n", loaderPath);
++            }
++        }
++        if (res != VK_SUCCESS) res = volkInitialize();
 +#else
          VkResult res = volkInitialize();
 +#endif
          if (res != VK_SUCCESS) {
              fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
              return;
-@@ -4666,6 +5046,26 @@ namespace plume {
+@@ -4666,6 +5071,26 @@ namespace plume {
          return instance != nullptr;
      }
  

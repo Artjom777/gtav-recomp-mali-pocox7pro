@@ -7,6 +7,7 @@
 #include "capture.h"
 #include "frame.h"
 #include "menu.h"
+#include "gpu_profile.h"
 #include "paths.h"
 #include "shader_compiler.h"
 
@@ -579,6 +580,18 @@ class Renderer {
       return false;
     }
     REXLOG_INFO("[native] using {}", device_->getDescription().name);
+
+    // Pick the GPU/device profile from the Vulkan device and the phone model (set by GameActivity).
+    // POCO X7 Pro uses the ARM system driver; POCO X7 uses the PanVK custom driver when it was
+    // packaged and GameActivity selected it (GTAV_VULKAN_LOADER), otherwise the system driver.
+    const char* model_env = std::getenv("GTAV_DEVICE_MODEL");
+    const char* soc_env = std::getenv("GTAV_SOC_MODEL");
+    const auto& gpu_profile = gpu::Detect(device_->getDescription().name, model_env ? model_env : "",
+                                          soc_env ? soc_env : "");
+    gpu::SetCurrent(&gpu_profile);
+    REXLOG_INFO("[native] GPU profile: {} (id={}, family={}, driver={}, decode_bc={})", gpu_profile.label,
+                gpu_profile.id, gpu::FamilyName(gpu_profile.family), gpu::DriverName(gpu_profile.preferred_driver),
+                gpu_profile.decode_bc);
     {
       const auto& caps = device_->getCapabilities();
       REXLOG_INFO("[native] device caps: geometry shader {}, descriptor indexing {}, scalar layout {}, "
