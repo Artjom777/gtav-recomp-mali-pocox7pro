@@ -3828,7 +3828,7 @@ index a53a222..b41a857 100644
 +  return mask;
 +}
 diff --git a/src/graphics/vulkan/command_processor.cpp b/src/graphics/vulkan/command_processor.cpp
-index 001f36b..c13d8f6 100644
+index 001f36b..34279eb 100644
 --- a/src/graphics/vulkan/command_processor.cpp
 +++ b/src/graphics/vulkan/command_processor.cpp
 @@ -10,6 +10,7 @@
@@ -3881,7 +3881,17 @@ index 001f36b..c13d8f6 100644
  REXCVAR_DEFINE_BOOL(vulkan_readback_resolve, false, "GPU/Vulkan",
                      "Read render-to-texture results on the CPU")
      .lifecycle(rex::cvar::Lifecycle::kHotReload);
-@@ -930,10 +959,15 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -648,7 +677,8 @@ void VulkanCommandProcessor::InitializeShaderStorage(const std::filesystem::path
+ 
+ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* reader,
+                                                                 uint32_t packet, uint32_t count) {
+-  if (!REXCVAR_GET(occlusion_query_enable) || !occlusion_query_resources_available_) {
++  if (!REXCVAR_GET(occlusion_query_enable) || !occlusion_query_resources_available_ ||
++      REXCVAR_GET(gpu_skip_rendering)) {
+     return CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(reader, packet, count);
+   }
+ 
+@@ -930,10 +960,15 @@ bool VulkanCommandProcessor::SetupContext() {
      return false;
    }
    if (!device_properties.vertexPipelineStoresAndAtomics) {
@@ -3901,7 +3911,7 @@ index 001f36b..c13d8f6 100644
    }
    if (!device_properties.geometryShader) {
      if (REXCVAR_GET(vulkan_require_geometry_shader)) {
-@@ -1066,6 +1100,10 @@ bool VulkanCommandProcessor::SetupContext() {
+@@ -1066,6 +1101,10 @@ bool VulkanCommandProcessor::SetupContext() {
      shared_memory_descriptor_buffer_info.buffer = shared_memory_->buffer();
      shared_memory_descriptor_buffer_info.offset = shared_memory_binding_range * i;
      shared_memory_descriptor_buffer_info.range = shared_memory_binding_range;
@@ -3912,7 +3922,7 @@ index 001f36b..c13d8f6 100644
    }
    VkWriteDescriptorSet write_descriptor_sets[2];
    VkWriteDescriptorSet& write_descriptor_set_shared_memory = write_descriptor_sets[0];
-@@ -2275,7 +2313,13 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
+@@ -2275,7 +2314,13 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
    vertex_buffers_in_sync_[0] = 0;
    vertex_buffers_in_sync_[1] = 0;
  
@@ -3927,7 +3937,7 @@ index 001f36b..c13d8f6 100644
      return;
    ui::Presenter* presenter = graphics_system_->presenter();
    if (!presenter) {
-@@ -3594,8 +3638,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
+@@ -3594,8 +3639,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, uint32_t
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
  
@@ -3940,7 +3950,7 @@ index 001f36b..c13d8f6 100644
    auto draw_fail = [&](const char* stage) {
      auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
      REXGPU_ERROR(
-@@ -4385,6 +4433,9 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4385,6 +4434,9 @@ bool VulkanCommandProcessor::IssueCopy() {
  #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
    SCOPE_profile_cpu_f("gpu");
  #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -3950,7 +3960,7 @@ index 001f36b..c13d8f6 100644
  
    if (!BeginSubmission(true)) {
      return false;
-@@ -4400,6 +4451,64 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -4400,6 +4452,64 @@ bool VulkanCommandProcessor::IssueCopy() {
    return IssueCopy_ReadbackResolvePath();
  }
  
@@ -4015,7 +4025,7 @@ index 001f36b..c13d8f6 100644
  bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
    const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
    const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
-@@ -4682,6 +4791,7 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
+@@ -4682,6 +4792,7 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
      uint8_t* destination = memory_->TranslatePhysical(written_address);
      if (destination) {
        std::memcpy(destination, readback.mapped_data[read_index], written_length);
@@ -4023,6 +4033,35 @@ index 001f36b..c13d8f6 100644
      }
    }
  
+@@ -4819,6 +4930,9 @@ bool VulkanCommandProcessor::AcquireOcclusionQueryIndex(uint32_t& host_index_out
+ void VulkanCommandProcessor::DisableHostOcclusionQueries() {
+   if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
+     if (BeginSubmission(true)) {
++      // The query was begun outside a render pass; end it outside too. Ending it while a render
++      // pass is still open crashes the Mali Vulkan driver (null dereference in vkCmdEndQuery).
++      EndRenderPass();
+       deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
+                                              active_occlusion_query_.host_index);
+       EndSubmission(false);
+@@ -5302,14 +5416,16 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+   if (submission_open_) {
+     assert_false(scratch_buffer_used_);
+ 
++    EndRenderPass();
++
+     if (active_occlusion_query_.valid && occlusion_query_pool_ != VK_NULL_HANDLE) {
++      // Must be outside a render pass: the query was begun after EndRenderPass in
++      // BeginGuestOcclusionQuery, and Mali crashes on an EndQuery inside a render pass.
+       deferred_command_buffer_.CmdVkEndQuery(occlusion_query_pool_,
+                                              active_occlusion_query_.host_index);
+       active_occlusion_query_ = {};
+     }
+ 
+-    EndRenderPass();
+-
+     pipeline_cache_->EndSubmission();
+ 
+     render_target_cache_->EndSubmission();
 diff --git a/src/graphics/vulkan/render_target_cache.cpp b/src/graphics/vulkan/render_target_cache.cpp
 index 0298f06..b3355e9 100644
 --- a/src/graphics/vulkan/render_target_cache.cpp

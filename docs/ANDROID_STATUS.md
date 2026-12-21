@@ -685,3 +685,21 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   builds the full release APK on the v0.6.0 base (SDK, release layout, XenosRecomp, the phone build
   tools, PanVK + loader, signed APK artifact). It uses the official v0.5.0 APK's clang/lld/DXC
   binaries because v0.6.0 bundles the same LLVM 19.1.5 and DXC 416fab6b tools.
+
+### Mali driver fixes found on POCO X7 Pro (phone test, 12-21)
+
+- **Crash in `vkCmdEndQuery`** (`libGLES_mali.so`, SIGSEGV at 0x10 in the GPU Commands thread,
+  every run at the end of the loading burst): with `--gpu_skip_rendering=true` the emulated
+  Vulkan command processor still ran occlusion queries (`EVENT_WRITE_ZPD`), while the D3D12
+  backend already falls back to fake sample counts. `rexglue-sdk-gtav-linux.patch` now checks
+  `gpu_skip_rendering` there too, and ends an active query after `EndRenderPass()` (it was
+  begun outside a render pass).
+- **`stack corruption detected (-fstack-protector)` in `gtav-record`** (SIGABRT inside
+  `libGLES_mali.so` right after the G-buffer clear, 4 render targets): the mt6899 driver's
+  `vkCmdSetViewport`/`vkCmdSetScissor` handlers write past a stack buffer when called with more
+  than one viewport/scissor at once. `plume-gtav.patch` now issues one call per element
+  (`vkCmdSetViewport(vk, i, 1, ...)` / `vkCmdSetScissor(vk, i, 1, ...)`).
+- Note: `/sdcard/Android/data/com.gtavrecomp.app/files/data/logs/gtav.log` is the log
+  (`files/logs/gtav.log` no longer exists); `cmd activity`/`cmd package` fail with
+  "Failed transaction" under KernelSU root, `monkey -p com.gtavrecomp.app -c
+  android.intent.category.LAUNCHER 1` launches the app.
