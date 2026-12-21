@@ -27,7 +27,6 @@ if [ "${PANVK:-1}" != 0 ]; then
   PANVK_DIR=$ROOT/build/android/panvk
   "$ROOT/tools/android/fetch_panvk.sh" "$PANVK_DIR"
   "$ROOT/tools/android/build_panvk_loader.sh" "${PANVK_JOBS:-4}"
-  LIBS+=("$PANVK_DIR/libvulkan_panvk_loader.so" "$PANVK_DIR/libvulkan_panfrost.so")
 fi
 
 javac --release 17 -nowarn -classpath "$JAR" -d classes \
@@ -44,6 +43,9 @@ if [ "${RELEASE:-0}" = 1 ]; then
         "$ROOT/build/android-dll/libgtav_setup.so")
   sed 's/ *android:debuggable="true"//' "$APP/AndroidManifest.xml" > "$OUT/AndroidManifest.release.xml"
   MANIFEST=$OUT/AndroidManifest.release.xml
+fi
+if [ "${PANVK:-1}" != 0 ]; then
+  LIBS+=("$ROOT/build/android/panvk/libvulkan_panvk_loader.so" "$ROOT/build/android/panvk/libvulkan_panfrost.so")
 fi
 "$BT/aapt2" link -o base.apk --manifest "$MANIFEST" -I "$JAR" \
   --min-sdk-version 30 --target-sdk-version 34

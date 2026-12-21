@@ -42,7 +42,7 @@ struct HostFormat {
 };
 
 bool GetHostFormat(xenos::TextureFormat format, HostFormat* out) {
-  const bool decode_bc = DecodeBC();
+  const bool decode_bc = gpu::DecodeBC();
   switch (rex::graphics::GetBaseFormat(format)) {
     case xenos::TextureFormat::k_DXT1:
       *out = decode_bc ? HostFormat{RenderFormat::R8G8B8A8_UNORM, Convert::kBC1, 64}
@@ -388,7 +388,7 @@ bool Decode3D(const rex::graphics::TextureInfo& info, const HostFormat& host, ui
 // A decoded DXT1 texture without transparent texels -> B5G6R5 (half the memory of RGBA8; the
 // colour came from 5:6:5 endpoints, so only the interpolated texels lose a little precision).
 static void PackOpaqueTo565(DecodedTexture* t) {
-  if (!DecodeBC() || t->format != RenderFormat::R8G8B8A8_UNORM) return;
+  if (!gpu::DecodeBC() || t->format != RenderFormat::R8G8B8A8_UNORM) return;
   for (uint32_t m = 0; m < t->mip_count; m++) {  // (not the zero padding between mips)
     const uint8_t* p = t->data.data() + t->mips[m].offset;
     const size_t bytes = size_t(t->mips[m].row_texels) * t->mips[m].height * 4;
