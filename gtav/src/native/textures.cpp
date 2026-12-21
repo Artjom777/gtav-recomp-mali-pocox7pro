@@ -4,6 +4,7 @@
 // contiguous runs, and every mip is endian-swapped per the fetch constant.
 
 #include "textures.h"
+#include "gpu_profile.h"
 
 #include <rex/graphics/pipeline/texture/info.h>
 #include <rex/graphics/pipeline/texture/util.h>
@@ -17,8 +18,8 @@ REXCVAR_DEFINE_INT32(gtav_native_texture_sample_runs, 16, "GTAV",
                      "Runs of 256 bytes a sampled check of a large texture hashes over its base level (a "
                      "quarter of that over the mips)");
 REXCVAR_DEFINE_INT32(gtav_native_decode_bc, -1, "GTAV",
-                     "iPhone: DXT textures decoded on the CPU (1), sampled by the GPU as BC (0), or BC when "
-                     "the GPU supports it (-1)");
+                     "Phones: DXT textures decoded on the CPU (1), sampled by the GPU as BC (0), or by the "
+                     "GPU profile / GPU support (-1)");
 
 #define XXH_FORCE_MEMORY_ACCESS 0  // memcpy reads: the default breaks type aliasing (see backend.cpp)
 #define XXH_INLINE_ALL
@@ -63,6 +64,13 @@ bool DecodeBC() {
     return d;
   }();
   return decode;
+}
+#elif defined(__ANDROID__)
+// Android: the GPU profile picks CPU decoding for phones without textureCompressionBC
+// (Mali-G615 / POCO X7 and Mali-G720 / POCO X7 Pro); --gtav_native_decode_bc overrides it.
+bool DecodeBC() {
+  const int forced = REXCVAR_GET(gtav_native_decode_bc);
+  return forced >= 0 ? forced != 0 : gpu::Current().decode_bc;
 }
 #else
 constexpr bool DecodeBC() { return false; }

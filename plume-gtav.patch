@@ -238,10 +238,15 @@ diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
 index 4fdc4bf..d53b3c7 100644
 --- a/plume_vulkan.cpp
 +++ b/plume_vulkan.cpp
-@@ -11,7 +11,17 @@
+@@ -11,7 +11,22 @@
  #include "plume_vulkan.h"
  
  #include <algorithm>
++#include <cstdlib>
++#if defined(__ANDROID__)
++#   include <dlfcn.h>
++#   include <cstring>
++#endif
 +#include <atomic>
 +#include <chrono>
  #include <cmath>
@@ -1108,7 +1113,7 @@ index 4fdc4bf..d53b3c7 100644
          if (allocator != VK_NULL_HANDLE) {
              vmaDestroyAllocator(allocator);
              allocator = VK_NULL_HANDLE;
-@@ -4495,7 +4912,27 @@ namespace plume {
+@@ -4495,7 +4917,48 @@ namespace plume {
  #else
      VulkanInterface::VulkanInterface() {
  #endif
@@ -1130,13 +1135,34 @@ index 4fdc4bf..d53b3c7 100644
 +                }
 +            }
 +        }
++#elif defined(__ANDROID__)
++        // POCO X7 custom driver: open the private Khronos Vulkan loader shipped in the APK. That
++        // loader reads VK_DRIVER_FILES, which GameActivity points at the PanVK ICD in the APK.
++        // GTAV_GPU_DRIVER=system keeps the phone's own Vulkan driver and loader.
++        VkResult res = VK_ERROR_INITIALIZATION_FAILED;
++        const char *loaderPath = std::getenv("GTAV_VULKAN_LOADER");
++        const char *driver = std::getenv("GTAV_GPU_DRIVER");
++        const bool useCustom = loaderPath && loaderPath[0] &&
++            !(driver && (std::strcmp(driver, "system") == 0 || std::strcmp(driver, "arm") == 0 ||
++                         std::strcmp(driver, "stock") == 0));
++        if (useCustom) {
++            void *lib = dlopen(loaderPath, RTLD_NOW | RTLD_LOCAL);
++            auto gipa = lib ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr")) : nullptr;
++            if (gipa) {
++                volkInitializeCustom(gipa);
++                res = VK_SUCCESS;
++            } else {
++                fprintf(stderr, "GTAV_VULKAN_LOADER: cannot open %s, using the system Vulkan loader\n", loaderPath);
++            }
++        }
++        if (res != VK_SUCCESS) res = volkInitialize();
 +#else
          VkResult res = volkInitialize();
 +#endif
          if (res != VK_SUCCESS) {
              fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
              return;
-@@ -4666,6 +5103,26 @@ namespace plume {
+@@ -4666,6 +5129,26 @@ namespace plume {
          return instance != nullptr;
      }
  

@@ -658,3 +658,24 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   tools/native/count_squares.py, tools/android/walk_squares.sh --ab (live A/B in one walk).
 - Final sustained run (cool start to 44 C battery, GPU 317-492 MHz): 24-36 fps, mostly 26-35.
 - Measured off: load-op clears, record thread, coarse shading (available as cvars).
+
+## POCO X7 Pro and POCO X7 (Mali) on the v0.6.0 base
+
+- New GPU/device profile table: `gtav/src/native/gpu_profile.{h,cpp}`. It is selected after the
+  Vulkan device is created, from `deviceName` and the phone model/SoC that `GameActivity` passes in
+  `GTAV_DEVICE_MODEL` / `GTAV_SOC_MODEL`. Log line: `GPU profile: ...`.
+- **POCO X7 Pro** (Dimensity 8400-Ultra, Mali-G720 MC7): profile `poco-x7-pro`, system ARM
+  driver. `textures.cpp` `DecodeBC()` now uses the profile on Android (`gpu::Current().decode_bc`),
+  so BC1/2/3/4/5 textures are decoded on the CPU; `--gtav_native_decode_bc` still overrides it.
+- **POCO X7** (Dimensity 7300-Ultra, Mali-G615 MC2): profile `poco-x7`, Mesa PanVK custom driver
+  (`Mesa 26.3.0-panvk.8`, `libvulkan_panfrost.so`, SHA-256 checked by `fetch_panvk.sh`) plus the
+  private Khronos Vulkan loader from `build_panvk_loader.sh` (CMake Android patch in
+  `tools/android/patches/vulkan-loader-android.patch`). `GameActivity.configurePocoX7Driver()`
+  writes `panvk_icd.json`, sets `GTAV_VULKAN_LOADER`, `VK_DRIVER_FILES`, `VK_ICD_FILENAMES` and
+  `GTAV_GPU_DRIVER=panvk`; `plume_vulkan.cpp` opens that loader and calls `volkInitializeCustom`.
+  Without the libraries or with `GTAV_GPU_DRIVER=system`, profile `poco-x7-system` uses the system
+  driver and loader. `build_apk.sh` bundles both PanVK libraries (`PANVK=0` skips them).
+- Host checks: `tools/android/test_gpu_profiles.sh`. GitHub Actions `.github/workflows/build.yml`
+  builds the full release APK on the v0.6.0 base (SDK, release layout, XenosRecomp, the phone build
+  tools, PanVK + loader, signed APK artifact). It uses the official v0.5.0 APK's clang/lld/DXC
+  binaries because v0.6.0 bundles the same LLVM 19.1.5 and DXC 416fab6b tools.

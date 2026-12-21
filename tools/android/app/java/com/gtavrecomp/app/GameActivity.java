@@ -1,5 +1,6 @@
 package com.gtavrecomp.app;
 
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.WindowManager;
@@ -15,9 +16,12 @@ import org.libsdl.app.SDLActivity;
  * SDL activity that runs the recompiled game (libmain.so, SDL_main). Game data lives in the app's
  * external files directory (adb-writable without storage permissions):
  *   files/game/disc2_files, files/game/update, files/userdata; the log goes to files/logs/gtav.log.
- * files/args.txt adds runtime flags, one per line (lines starting with # are ignored); a line
- * env:NAME=VALUE sets an environment variable for the game instead.
- */
+      * files/args.txt adds runtime flags, one per line (lines starting with # are ignored); a line
+     * env:NAME=VALUE sets an environment variable for the game instead.
+     *
+     * POCO X7: the Mesa PanVK custom driver is selected automatically (configurePocoX7Driver).
+     * POCO X7 Pro: the system ARM Vulkan driver is used.
+     */
 public class GameActivity extends SDLActivity {
     private static final String TAG = "GtavRecomp";
 
@@ -34,6 +38,18 @@ public class GameActivity extends SDLActivity {
         } catch (Exception e) {
             Log.w(TAG, "setenv: " + e);
         }
+        // The native renderer picks a GPU profile from the phone model: POCO X7 Pro (Mali-G720)
+        // uses the ARM system driver, POCO X7 (Mali-G615) uses the Mesa PanVK custom driver.
+        String deviceModel = (Build.MANUFACTURER + " " + Build.MODEL).trim();
+        try {
+            android.system.Os.setenv("GTAV_DEVICE_MODEL", deviceModel, true);
+            if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null) {
+                android.system.Os.setenv("GTAV_SOC_MODEL", Build.SOC_MODEL, true);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "device env: " + e);
+        }
+        configurePocoX7Driver(deviceModel);
         // args.txt env: lines before super.onCreate loads libmain.so: its static initializers read
         // some variables (GTAV_NATIVE_FETCH_RESOLVE), and getArguments runs only after the load.
         File extra = new File(getExternalFilesDir(null), "args.txt");
@@ -53,6 +69,47 @@ public class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private static boolean isPocoX7(String model) {
+        String m = model.toLowerCase(java.util.Locale.ROOT);
+        return m.contains("poco x7") && !m.contains("pro");
+    }
+
+    /**
+     * POCO X7 (Dimensity 7300-Ultra, Mali-G615 MC2): use the Mesa PanVK custom driver packed in the
+     * APK. The system Vulkan loader only loads the vendor driver, so the APK also carries a private
+     * Khronos loader (libvulkan_panvk_loader.so); GTAV_VULKAN_LOADER tells plume to open it, and
+     * VK_DRIVER_FILES points that loader at libvulkan_panfrost.so. POCO X7 Pro and all other phones
+     * keep their system driver. Without the two libraries the system driver is used as fallback.
+     * args.txt env:GTAV_GPU_DRIVER=system also forces the system driver.
+     */
+    private void configurePocoX7Driver(String model) {
+        if (!isPocoX7(model)) return;
+        File files = getExternalFilesDir(null);
+        File nativeDir = new File(getApplicationInfo().nativeLibraryDir);
+        File loader = new File(nativeDir, "libvulkan_panvk_loader.so");
+        File icd = new File(nativeDir, "libvulkan_panfrost.so");
+        if (files == null || !loader.exists() || !icd.exists()) {
+            Log.i(TAG, "POCO X7: PanVK custom driver is not in this APK, using the system Vulkan driver");
+            return;
+        }
+        try {
+            files.mkdirs();
+            File json = new File(files, "panvk_icd.json");
+            try (java.io.FileWriter w = new java.io.FileWriter(json)) {
+                w.write("{\n  \"file_format_version\": \"1.0.0\",\n  \"ICD\": {\n" +
+                        "    \"library_path\": \"" + icd.getAbsolutePath() + "\",\n" +
+                        "    \"api_version\": \"1.3.0\"\n  }\n}\n");
+            }
+            android.system.Os.setenv("GTAV_VULKAN_LOADER", loader.getAbsolutePath(), true);
+            android.system.Os.setenv("VK_DRIVER_FILES", json.getAbsolutePath(), true);
+            android.system.Os.setenv("VK_ICD_FILENAMES", json.getAbsolutePath(), true);
+            android.system.Os.setenv("GTAV_GPU_DRIVER", "panvk", true);
+            Log.i(TAG, "POCO X7: using Mesa PanVK custom driver " + icd.getAbsolutePath());
+        } catch (Exception e) {
+            Log.w(TAG, "PanVK driver setup: " + e);
+        }
     }
 
     @Override

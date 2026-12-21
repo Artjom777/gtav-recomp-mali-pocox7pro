@@ -8,6 +8,8 @@
 # lld, XenosRecomp, dxc as lib*_exe.so (an app may only execute files from its native library
 # folder) and assets/kit.zip (tools/android/make_kit.sh). The player's libgtav_game.so is built on
 # the phone from their own discs (SetupActivity).
+# PANVK=0 skips the POCO X7 custom driver (Mesa PanVK + private Vulkan loader) and packs only the
+# system-driver build. By default both libraries are fetched/built and bundled in the APK.
 set -e
 source ~/android-tools/env.sh
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -23,6 +25,12 @@ KEY=$HOME/android-tools/debug.keystore
 mkdir -p "$OUT"
 cd "$OUT"
 rm -rf classes stage && mkdir -p classes stage/lib/arm64-v8a
+
+if [ "${PANVK:-1}" != 0 ]; then
+  PANVK_DIR=$ROOT/build/android/panvk
+  "$ROOT/tools/android/fetch_panvk.sh" "$PANVK_DIR"
+  "$ROOT/tools/android/build_panvk_loader.sh" "${PANVK_JOBS:-4}"
+fi
 
 javac --release 17 -nowarn -classpath "$JAR" -d classes \
   $(find "$SDL_JAVA" "$APP/java" -name '*.java') 2>&1 | grep -v "^Note:" || true
@@ -40,6 +48,9 @@ if [ "${RELEASE:-0}" = 1 ]; then
   if [ "${KEEP_DEBUGGABLE:-0}" = 1 ]; then cp "$APP/AndroidManifest.xml" "$OUT/AndroidManifest.release.xml"
   else sed 's/ *android:debuggable="true"//' "$APP/AndroidManifest.xml" > "$OUT/AndroidManifest.release.xml"; fi
   MANIFEST=$OUT/AndroidManifest.release.xml
+fi
+if [ "${PANVK:-1}" != 0 ]; then
+  LIBS+=("$ROOT/build/android/panvk/libvulkan_panvk_loader.so" "$ROOT/build/android/panvk/libvulkan_panfrost.so")
 fi
 ASSETS=()
 if [ "${RELEASE:-0}" = 1 ]; then
