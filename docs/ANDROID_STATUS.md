@@ -725,3 +725,9 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   now reads the phase from `codegen.log` (`Register` 2%, `Scan` 8%, `Discover` 45%, `GapFill` 62%,
   `Merge` 70%, `Validate` 78%, `Write` 82% + generated files, `project::` 96%) and shows the phase
   name in the status line.
+- Progress bar follow-up: the first phase-based fix read only the last 4 KB of `codegen.log` and
+  recomputed the phase from scratch each second, so a phase line that scrolled out of the window
+  made the bar fall back to 55%. The bar also sat still inside the long `Discover` phase. Now it
+  keeps the furthest phase seen (never goes back), reads a 64 KB tail, and moves smoothly inside
+  a phase towards the next one (time estimate, capped at 92% of the gap); `Write` still uses the
+  generated file count.

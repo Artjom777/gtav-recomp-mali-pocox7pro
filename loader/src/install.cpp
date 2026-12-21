@@ -1052,12 +1052,23 @@ class Installer {
     if (!c.Start(cmd, build, log)) return SetError(L"Could not start " + std::wstring(kCodegenExe));
     size_t want = expected_.gen.size();
     // Codegen writes the source files only in its last phase (Write): before that the file count
-    // stays at zero for minutes. The bar follows the phase named in codegen.log instead and
-    // uses the file count only inside Write.
-    static const std::pair<const char*, double> kPhase[] = {
-        {"Register", 0.02}, {"Scan", 0.08}, {"Discover", 0.45}, {"GapFill", 0.62},
-        {"Merge", 0.70},    {"Validate", 0.78}, {"Write", 0.82},   {"project::", 0.96}};
-    std::wstring shown;
+    // stays at zero for minutes. The bar follows the phase named in codegen.log instead, moves
+    // forward steadily while one long phase runs (an estimate, never past the next phase),
+    // never goes back, and uses the file count inside Write.
+    struct Phase {
+      const char* key;
+      double at;
+      double dur;  // expected seconds, for the movement inside the phase
+    };
+    static const Phase kPhase[] = {
+        {"Register", 0.02, 8},  {"Scan", 0.08, 12},  {"Discover", 0.45, 240},
+        {"GapFill", 0.62, 30},  {"Merge", 0.70, 20}, {"Validate", 0.78, 15},
+        {"Write", 0.82, 45},    {"project::module_registry", 0.96, 20}};
+    constexpr int kPhases = int(sizeof(kPhase) / sizeof(kPhase[0]));
+    constexpr int kWrite = 6;
+    int step = -1;
+    auto step_start = std::chrono::steady_clock::now();
+    double last_f = 0.0;
     for (;;) {
       int code = c.Poll(1000);
       if (code >= 0) {
@@ -1075,27 +1086,39 @@ class Installer {
         std::ifstream lf(log, std::ios::binary);
         text.assign((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
       }
-      if (text.size() > 4096) text.erase(0, text.size() - 4096);
-      const char* phase = nullptr;
-      double by_phase = 0.0;
-      for (auto& [name, at] : kPhase) {
-        size_t p = text.rfind(name);
-        if (p != std::string::npos && at > by_phase) {
-          by_phase = at;
-          phase = name;
+      if (text.size() > 65536) text.erase(0, text.size() - 65536);
+      // The furthest phase line in the log tail; a phase line can scroll out of the tail.
+      int found = -1;
+      for (int i = 0; i < kPhases; ++i) {
+        if (text.find(kPhase[i].key) != std::string::npos) found = i;
+      }
+      if (found > step) {
+        step = found;
+        step_start = std::chrono::steady_clock::now();
+        ui_.Stage(L"Recompiling the game executable to C++ (" + Widen(kPhase[step].key) + L")...");
+      }
+      double f = 0.0;
+      if (step >= 0) {
+        const Phase& p = kPhase[step];
+        double next = step + 1 < kPhases ? kPhase[step + 1].at : 0.99;
+        double gap = next - p.at;
+        double frac;
+        if (step == kWrite) {
+          size_t have = 0;
+          for (auto it = fs::directory_iterator(gen, ec); !ec && it != fs::directory_iterator();
+               it.increment(ec))
+            ++have;
+          frac = want ? std::min(1.0, double(have) / double(want)) : 0.0;
+          f = p.at + gap * std::min(frac, 0.98);
+        } else {
+          double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_start).count();
+          frac = std::min(1.0, sec / p.dur);
+          f = p.at + gap * 0.92 * frac;
         }
       }
-      if (phase && shown != Widen(phase)) {
-        shown = Widen(phase);
-        ui_.Stage(L"Recompiling the game executable to C++ (" + shown + L")...");
-      }
-      size_t have = 0;
-      for (auto it = fs::directory_iterator(gen, ec); !ec && it != fs::directory_iterator();
-           it.increment(ec))
-        ++have;
-      double by_files = want ? std::min(1.0, double(have) / double(want)) : 0;
-      double f = by_phase + 0.14 * by_files;  // files only appear in Write, after 0.82
+      if (f < last_f) f = last_f;
       if (f > 0.99) f = 0.99;
+      last_f = f;
       ui_.Progress(kCopyEnd + f * (kCodegenEnd - kCopyEnd));
     }
     ui_.Progress(kCodegenEnd);
