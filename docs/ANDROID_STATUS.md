@@ -714,3 +714,9 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   background with the screen off): `SetupActivity` now holds `FLAG_KEEP_SCREEN_ON` for the whole
   install/build and shows the `BuildService` foreground state in the setup log; `BuildService`
   logs whether `startForeground` (dataSync, then untyped fallback) succeeded, tag `GtavSetup`.
+- The on-phone build now survives leaving the app: `BuildService` uses `stopWithTask="false"` and
+  returns `START_STICKY`, so swiping the setup screen from recents does not stop the build; the
+  game is started with `FLAG_ACTIVITY_NEW_TASK` if the setup task is already gone. Checked on
+  POCO X7 Pro: with the setup app in the background (Settings in front) the foreground service
+  stays `isForeground=true`, the process stays unfrozen (`cgroup.freeze=0`) and codegen keeps
+  running.

@@ -65,7 +65,8 @@ public class BuildService extends Service {
             wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gtav:setup");
             wake.acquire(6 * 60 * 60 * 1000L);
         }
-        return START_NOT_STICKY;
+        // Keep the build alive if the player swipes the app away from recents.
+        return START_STICKY;
     }
 
     @Override

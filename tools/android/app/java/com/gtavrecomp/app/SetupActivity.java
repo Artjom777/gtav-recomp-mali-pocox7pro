@@ -481,7 +481,14 @@ public class SetupActivity extends Activity {
     }
 
     private void startGame() {
-        startActivity(new Intent(this, GameActivity.class));
+        Intent i = new Intent(this, GameActivity.class);
+        // The build can finish after the setup task was swiped away.
+        if (isFinishing() || isDestroyed()) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            Log.w(TAG, "startGame: " + e);
+        }
         finish();
     }
 
