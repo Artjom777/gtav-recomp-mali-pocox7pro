@@ -705,3 +705,8 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   (`files/logs/gtav.log` no longer exists); `cmd activity`/`cmd package` fail with
   "Failed transaction" under KernelSU root, `monkey -p com.gtavrecomp.app -c
   android.intent.category.LAUNCHER 1` launches the app.
+- Follow-up crash (`SIGSEGV` in `libGLES_mali.so` during `vkCmdDrawInstanced` after the viewport fix):
+  the driver reads an uninitialised viewport count (garbage, e.g. `0x381e2011`) at draw time when
+  the pipeline was created with `viewportCount`/`scissorCount` > 1 while only viewport 0 was set.
+  `plume-gtav.patch` now creates every pipeline with `viewportCount = 1` and `scissorCount = 1`
+  (MRT does not need one viewport per target).
