@@ -1051,6 +1051,13 @@ class Installer {
                 L"gtav_manifest.toml"};
     if (!c.Start(cmd, build, log)) return SetError(L"Could not start " + std::wstring(kCodegenExe));
     size_t want = expected_.gen.size();
+    // Codegen writes the source files only in its last phase (Write): before that the file count
+    // stays at zero for minutes. The bar follows the phase named in codegen.log instead and
+    // uses the file count only inside Write.
+    static const std::pair<const char*, double> kPhase[] = {
+        {"Register", 0.02}, {"Scan", 0.08}, {"Discover", 0.45}, {"GapFill", 0.62},
+        {"Merge", 0.70},    {"Validate", 0.78}, {"Write", 0.82},   {"project::", 0.96}};
+    std::wstring shown;
     for (;;) {
       int code = c.Poll(1000);
       if (code >= 0) {
@@ -1063,11 +1070,32 @@ class Installer {
         c.Kill();
         return false;
       }
+      std::string text;
+      {
+        std::ifstream lf(log, std::ios::binary);
+        text.assign((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+      }
+      if (text.size() > 4096) text.erase(0, text.size() - 4096);
+      const char* phase = nullptr;
+      double by_phase = 0.0;
+      for (auto& [name, at] : kPhase) {
+        size_t p = text.rfind(name);
+        if (p != std::string::npos && at > by_phase) {
+          by_phase = at;
+          phase = name;
+        }
+      }
+      if (phase && shown != Widen(phase)) {
+        shown = Widen(phase);
+        ui_.Stage(L"Recompiling the game executable to C++ (" + shown + L")...");
+      }
       size_t have = 0;
       for (auto it = fs::directory_iterator(gen, ec); !ec && it != fs::directory_iterator();
            it.increment(ec))
         ++have;
-      double f = want ? std::min(1.0, double(have) / double(want)) : 0;
+      double by_files = want ? std::min(1.0, double(have) / double(want)) : 0;
+      double f = by_phase + 0.14 * by_files;  // files only appear in Write, after 0.82
+      if (f > 0.99) f = 0.99;
       ui_.Progress(kCopyEnd + f * (kCodegenEnd - kCopyEnd));
     }
     ui_.Progress(kCodegenEnd);

@@ -720,3 +720,8 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   POCO X7 Pro: with the setup app in the background (Settings in front) the foreground service
   stays `isForeground=true`, the process stays unfrozen (`cgroup.freeze=0`) and codegen keeps
   running.
+- Setup progress bar: codegen writes `generated/` files only in its `Write` phase, so the bar
+  stayed at 55% through `Register`, `Scan`, `Discover` (most of the build). `loader/src/install.cpp`
+  now reads the phase from `codegen.log` (`Register` 2%, `Scan` 8%, `Discover` 45%, `GapFill` 62%,
+  `Merge` 70%, `Validate` 78%, `Write` 82% + generated files, `project::` 96%) and shows the phase
+  name in the status line.
