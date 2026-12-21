@@ -710,3 +710,7 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   the pipeline was created with `viewportCount`/`scissorCount` > 1 while only viewport 0 was set.
   `plume-gtav.patch` now creates every pipeline with `viewportCount = 1` and `scissorCount = 1`
   (MRT does not need one viewport per target).
+- On-phone build frozen by Android (codegen stuck in `do_freezer_trap` when the app is in the
+  background with the screen off): `SetupActivity` now holds `FLAG_KEEP_SCREEN_ON` for the whole
+  install/build and shows the `BuildService` foreground state in the setup log; `BuildService`
+  logs whether `startForeground` (dataSync, then untyped fallback) succeeded, tag `GtavSetup`.

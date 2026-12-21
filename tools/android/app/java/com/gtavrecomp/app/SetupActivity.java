@@ -316,13 +316,17 @@ public class SetupActivity extends Activity {
         log.setText("");
         refresh();
         // A foreground service (and its wake lock) keeps the process and the CPU going while the
-        // player switches apps or the screen turns off: the build takes a while.
+        // player switches apps; the screen stays on too, because some firmwares (HyperOS) freeze
+        // background apps after the screen turns off even with a foreground service (the build
+        // then hangs in do_freezer_trap until the app is opened again).
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         BuildService.start(this);
         new Thread(() -> {
             String error = runInstall();
             BuildService.stop(this);
             runOnUiThread(() -> {
                 busy = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 refresh();
                 if (error == null) {
                     // Installed: the discs are not needed again (they may be deleted to save space), so
@@ -345,6 +349,8 @@ public class SetupActivity extends Activity {
     /** On the install thread. null = done. */
     private String runInstall() {
         try {
+            Thread.sleep(500);  // let BuildService.onStartCommand run, then show its state
+            onLog("Build service: " + BuildService.foregroundStatus);
             String e = ensureKit();
             if (e != null) return e;
             if (!nativeIsDataInstalled(home().getAbsolutePath())) {

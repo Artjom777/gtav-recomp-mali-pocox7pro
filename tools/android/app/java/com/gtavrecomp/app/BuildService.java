@@ -19,12 +19,15 @@ import android.util.Log;
 public class BuildService extends Service {
     private static final String TAG = "GtavSetup";
     private static final String CHANNEL = "setup";
+    /** "ok" or the error text of the last start; shown in logcat (adb logcat -s GtavSetup). */
+    static volatile String foregroundStatus = "not started";
     private PowerManager.WakeLock wake;
 
     static void start(Context c) {
         try {
             c.startForegroundService(new Intent(c, BuildService.class));
         } catch (Exception e) {
+            foregroundStatus = "start failed: " + e;
             Log.w(TAG, "build service: " + e);
         }
     }
@@ -45,8 +48,18 @@ public class BuildService extends Service {
             .build();
         try {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            foregroundStatus = "ok (dataSync)";
+            Log.i(TAG, "startForeground ok (dataSync)");
         } catch (Exception e) {
-            Log.w(TAG, "startForeground: " + e);
+            Log.w(TAG, "startForeground(type): " + e);
+            try {
+                startForeground(1, n);
+                foregroundStatus = "ok (untyped)";
+                Log.i(TAG, "startForeground ok (untyped)");
+            } catch (Exception e2) {
+                foregroundStatus = "failed: " + e + " / " + e2;
+                Log.w(TAG, "startForeground: " + e2);
+            }
         }
         if (wake == null) {
             wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gtav:setup");
