@@ -213,6 +213,17 @@ REXCVAR_DEFINE_INT32(gtav_native_low_memory_mb, GTAV_LOW_MEMORY_DEFAULT, "GTAV",
 REXCVAR_DEFINE_INT32(gtav_native_resolve_budget_mb, GTAV_RESOLVE_BUDGET_DEFAULT, "GTAV",
                      "Resolve texture cache budget: superseded variants are released when idle, the newest ones "
                      "when over it (unified memory)");
+#if GTAV_MOBILE
+#define GTAV_TARGET_BUDGET_DEFAULT 320
+#define GTAV_PIPELINE_LIMIT_DEFAULT 1024
+#else
+#define GTAV_TARGET_BUDGET_DEFAULT 768
+#define GTAV_PIPELINE_LIMIT_DEFAULT 8192
+#endif
+REXCVAR_DEFINE_INT32(gtav_native_target_budget_mb, GTAV_TARGET_BUDGET_DEFAULT, "GTAV",
+                     "Render target cache budget: render targets idle for 15 s are released when over it (unified memory)");
+REXCVAR_DEFINE_INT32(gtav_native_pipeline_cache_limit, GTAV_PIPELINE_LIMIT_DEFAULT, "GTAV",
+                     "Graphics pipeline cache limit: pipelines idle for 5 s are released when there are more than this");
 REXCVAR_DEFINE_BOOL(gtav_native_lightvol_keep, true, "GTAV",
                     "Light-volume stencil marks keep the stencil where the volume is behind the scene "
                     "(no holes in the clouds over the sky)");
@@ -1714,6 +1725,7 @@ struct RenderTarget {
   float scale = 1.0f;       // --gtav_native_render_scale (full-width single-sampled targets)
   uint32_t descriptor = 0;  // sampled view (single-sample color targets only)
   uint64_t written = 0;     // order of the last draw/clear into it (MsaaAlias)
+  uint64_t used_frame = 0;  // last frame Target() was called for it (EvictTargets)
   std::unique_ptr<RenderFramebuffer> alias_fb;  // MsaaAlias copies into it; retired with the texture
   std::unique_ptr<RenderTextureView> view;
   uint32_t stencil_descriptor = 0;  // depth targets: R8_UINT view of the stencil aspect
@@ -2036,7 +2048,11 @@ struct Backend::Impl {
 
   std::unordered_map<uint64_t, std::unique_ptr<RenderShader>> shaders;  // hash ^ stage bit
   uint64_t shader_generation = 0;  // CompileGeneration() when the misses in `shaders` were cached
-  std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> pipelines;
+  struct CachedPipeline {
+    std::unique_ptr<RenderPipeline> pipeline;
+    uint64_t used_frame = 0;  // last frame a draw used it (EvictPipelines)
+  };
+  std::unordered_map<uint64_t, CachedPipeline> pipelines;
   std::unordered_map<uint64_t, std::shared_ptr<PipelineJob>> pending_pipelines;
   PipelineCompiler pipeline_compiler;
   PipelineWarmer pipeline_warmer;
@@ -2921,6 +2937,98 @@ struct Backend::Impl {
                   resolved.size(), resolved_bytes >> 20);
     }
     EvictResolved(low_memory);
+    // Render targets: one host texture per (EDRAM base, format, pitch, msaa), never released before:
+    // 103 targets (~247 MB) after 15 minutes of the prologue and still growing. Idle ones go when
+    // the cache is over its budget, or any idle one in low memory; the game redraws into them.
+    {
+      uint64_t total = 0;
+      for (const auto& [key, t] : targets)
+        if (t.texture) total += uint64_t(t.width) * t.height * std::max(1u, t.msaa) * 4;
+      uint64_t budget = uint64_t(std::max(64, REXCVAR_GET(gtav_native_target_budget_mb))) << 20;
+      if (low_memory) budget /= 2;
+      if (total > budget || low_memory) {
+        const uint64_t idle = low_memory ? 30 : 900;
+        struct Cand {
+          uint64_t used, key, bytes;
+        };
+        std::vector<Cand> cands;
+        for (const auto& [key, t] : targets) {
+          if (!t.texture || frame - t.used_frame < idle) continue;
+          if (pending_clears.count(const_cast<RenderTarget*>(&t))) continue;  // its clear still waits
+          cands.push_back({t.used_frame, key, uint64_t(t.width) * t.height * std::max(1u, t.msaa) * 4});
+        }
+        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.used < b.used; });
+        uint64_t freed = 0, released = 0;
+        for (const Cand& c : cands) {
+          if (total - freed <= budget * 4 / 5) break;
+          auto it = targets.find(c.key);
+          if (it == targets.end()) continue;
+          RenderTarget& t = it->second;
+          if (t.descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(t.descriptor);
+          if (t.stencil_descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(t.stencil_descriptor);
+          if (t.texture) {
+            if (auto fs = fetch_input_sets.find(t.texture.get()); fs != fetch_input_sets.end()) {
+              dead_fetch_sets.push_back(std::move(fs->second));  // a frame in flight may use it
+              fetch_input_sets.erase(fs);
+            }
+            layouts.erase(t.texture.get());
+            dead_textures.push_back(std::move(t.texture));
+          }
+          if (t.view) dead_views.push_back(std::move(t.view));
+          if (t.stencil_view) dead_views.push_back(std::move(t.stencil_view));
+          if (t.alias_fb) dead_framebuffers.push_back(std::move(t.alias_fb));
+          pending_clears.erase(&t);
+          total -= c.bytes;
+          freed += c.bytes;
+          released++;
+          targets.erase(it);
+        }
+        if (released && (target_budget_logs++ < 20 || target_budget_logs % 100 == 0))
+          REXLOG_INFO("[native] target cache: released {} render targets ({:.0f} MB), {} left ({:.0f} MB, budget {} MB, "
+                      "low memory {})",
+                      released, freed / 1048576.0, targets.size(), total / 1048576.0, budget >> 20, low_memory);
+      }
+    }
+    // Pipelines (`pipelines`) were kept for good too: every shader/state/format combination the game
+    // met added a driver pipeline. Idle ones go above the limit; a later use compiles it again.
+    {
+      const size_t limit = size_t(std::max<int32_t>(0, REXCVAR_GET(gtav_native_pipeline_cache_limit)));
+      if (limit && pipelines.size() > limit) {
+        std::vector<std::pair<uint64_t, uint64_t>> idle;  // used_frame, key
+        for (const auto& [key, p] : pipelines)
+          if (frame - p.used_frame >= 300) idle.emplace_back(p.used_frame, key);
+        std::sort(idle.begin(), idle.end());
+        const size_t want = limit * 4 / 5;
+        size_t released = 0;
+        for (const auto& [used, key] : idle) {
+          if (pipelines.size() <= want) break;
+          pipelines.erase(key);
+          released++;
+        }
+        if (released && (pipeline_budget_logs++ < 20 || pipeline_budget_logs % 100 == 0))
+          REXLOG_INFO("[native] pipeline cache: released {} idle pipelines, {} left (limit {})", released, pipelines.size(),
+                      limit);
+      }
+    }
+    // Entries with no host buffer (a pre-hash of a key no draw used) have nothing to keep: release
+    // them when idle even while the byte budget is not reached (the map kept growing without it).
+    {
+      size_t pruned = 0;
+      for (auto it = buffers.begin(); it != buffers.end();) {
+        const CachedBuffer& b = it->second;
+        const uint64_t c = b.checked_frame.load(std::memory_order_relaxed);
+        const uint64_t last = std::max(c == ~0ull ? 0 : c, b.pre_frame == ~0ull ? 0 : b.pre_frame);
+        if (!b.buffer && last && frame - last >= min_idle) {
+          buffer_bytes_total -= std::min(buffer_bytes_total, b.size);
+          buffer_bytes -= std::min(buffer_bytes, b.size);
+          it = buffers.erase(it);
+          pruned++;
+        } else {
+          ++it;
+        }
+      }
+      if (pruned) buffer_memo.fill({});
+    }
     if (total <= budget) return;
     std::vector<std::pair<uint64_t, uint64_t>> idle;  // used_frame, key
     for (const auto& [key, t] : textures)
@@ -2946,6 +3054,7 @@ struct Backend::Impl {
                   freed_bytes / 1048576.0, textures.size(), (total - freed_bytes) / 1048576.0);
   }
   uint32_t budget_logs = 0, buffer_budget_logs = 0, low_memory_logs = 0, total_drift_logs = 0;
+  uint32_t target_budget_logs = 0, pipeline_budget_logs = 0;
 
   void EvictTextures() {
     EvictTexturesOverBudget();
@@ -3483,6 +3592,7 @@ struct Backend::Impl {
     uint64_t key = uint64_t(base) | uint64_t(format) << 12 | uint64_t(depth) << 16 | uint64_t(pitch) << 17 |
                    uint64_t(msaa) << 31;
     auto& t = targets[key];
+    t.used_frame = frame;
     if (t.texture && t.height >= height) return &t;
     // The guest never states a surface height. GTA V renders its 720p targets with predicated
     // tiling (EDRAM holds only a tile of them), but D3D-level draws arrive once for the whole
@@ -4191,7 +4301,10 @@ struct Backend::Impl {
                            bool colorless, uint64_t vs_hash, uint64_t ps_hash) {
     pipeline_failed = false;
     auto it = pipelines.find(key);
-    if (it != pipelines.end()) return it->second.get();
+    if (it != pipelines.end()) {
+      it->second.used_frame = frame;
+      return it->second.pipeline.get();
+    }
     if (auto f = failed_pipelines.find(key);
         f != failed_pipelines.end() && (f->second.tries >= 3 || frame < f->second.retry_frame)) {
       pipeline_failed = true;
@@ -4328,7 +4441,7 @@ struct Backend::Impl {
         bool busy = false;
         auto warmed = pipeline_warmer.Take(key, w.out, PipelineWaitBudget() - pipeline_wait_ms, &pipeline_wait_ms,
                                            &busy);
-        if (warmed) return (pipelines[key] = std::move(warmed)).get();
+        if (warmed) return (pipelines[key] = {std::move(warmed), frame}).pipeline.get();
         if (busy) return nullptr;
       }
       pipeline_warmer.Note(key, vs_hash, ps ? ps_hash : 0, w.out);
@@ -4380,7 +4493,7 @@ struct Backend::Impl {
       return nullptr;
     }
     failed_pipelines.erase(key);
-    return (pipelines[key] = std::move(result)).get();
+    return (pipelines[key] = {std::move(result), frame}).pipeline.get();
   }
 
   void NoteLost(uint32_t& counter, const char* what, const DrawCommand& d, const uint8_t* r) {

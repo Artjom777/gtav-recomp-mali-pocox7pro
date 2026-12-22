@@ -741,3 +741,15 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   mobile, halved in low memory). Low memory (`gtav_native_low_memory_mb`) now also works on
   Android, from `/proc/meminfo` `MemAvailable` (it was iOS-only). The periodic `caches:` line
   lists the resolve count and size.
+
+- Render target, pipeline and buffer-map leaks (prologue log, 22.12): `caches:` showed `103 render
+  targets (~247 MB)` after 15 minutes and the count grew by one or two every few minutes: render
+  targets (`targets`) were never released. `pipelines` grew with every new shader/state/format
+  combination and was never evicted, and `buffers` entries with no host buffer (pre-hash of keys
+  no draw used) stayed while the byte budget was not reached. `backend.cpp` now tracks the last
+  frame each render target and pipeline was used: idle targets (15 s, or 0.5 s in low memory) are
+  released above `--gtav_native_target_budget_mb` (320 MB mobile, halved in low memory) or on low
+  memory, idle pipelines above `--gtav_native_pipeline_cache_limit` (1024 mobile), and empty
+  buffer entries after 2 s idle (0.5 s low memory). Freed targets release their texture, views,
+  descriptors, framebuffers and fetch set through the per-frame deferred frees (a target with a
+  pending deferred clear is skipped).
