@@ -167,6 +167,19 @@ REXCVAR_DEFINE_INT32(gtav_native_dump_rt_count, 150, "GTAV",
 REXCVAR_DEFINE_DOUBLE(gtav_native_pipeline_wait_ms, GTAV_PIPELINE_WAIT_DEFAULT, "GTAV",
                       "Background pipeline compiles: a frame waits up to this long in total for its draws' "
                       "pipelines before skipping them (0: never wait)");
+// A shader the game creates while playing is translated in the background (1-3 s on a phone).
+// Waiting for it in the recording thread froze the picture: the 12-22 POCO log had 58 hitches over
+// 1 s, one of 62 s (59 s of it in shader waits) and hundreds of 2-9 s ones. Desktop keeps the long
+// wait (a missing one-time draw is not lost); Android skips the draw instead and shows it as soon
+// as the shader is ready.
+#if defined(__ANDROID__)
+#define GTAV_SHADER_WAIT_DEFAULT 0.0
+#else
+#define GTAV_SHADER_WAIT_DEFAULT 20000.0
+#endif
+REXCVAR_DEFINE_DOUBLE(gtav_native_shader_wait_ms, GTAV_SHADER_WAIT_DEFAULT, "GTAV",
+                      "Native renderer: a frame waits up to this long for one shader whose SPIR-V is still being "
+                      "translated (0: skip its draws and hold the frame until it is ready)");
 // Live experiments for the clear-sky slabs (settable while running through logs/menu_set).
 REXCVAR_DEFINE_BOOL(gtav_native_colorless, true, "GTAV",
                     "Depth-only draws keep the bound pass's colour attachments with writes off (fewer passes)");
@@ -346,7 +359,12 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_ms, GTAV_HOLD_MAX_MS_DEFAULT, "GTAV",
                      "Native renderer (live): --gtav_native_hold_lost_frames repeats the last complete frame for "
                      "at least this long (and --gtav_native_hold_max_frames frames) before frames with draws "
                      "missing are shown");
-REXCVAR_DEFINE_DOUBLE(gtav_native_hold_wait_ms, 150.0, "GTAV",
+#if defined(__ANDROID__)
+#define GTAV_HOLD_WAIT_DEFAULT 40.0  // 15 repeated frames x 150 ms froze the phone for 2 s per compile
+#else
+#define GTAV_HOLD_WAIT_DEFAULT 150.0
+#endif
+REXCVAR_DEFINE_DOUBLE(gtav_native_hold_wait_ms, GTAV_HOLD_WAIT_DEFAULT, "GTAV",
                       "Native renderer (live): while the last complete frame is being repeated, a frame waits up "
                       "to this long in total for its pipelines (--gtav_native_pipeline_wait_ms otherwise)");
 REXCVAR_DEFINE_INT32(gtav_native_warm_gate_s, GTAV_WARM_GATE_DEFAULT, "GTAV",
@@ -1356,7 +1374,14 @@ class PipelineWarmer {
     constexpr int kWorkers = 4;
 #endif
     workers_ = kWorkers;
-    for (int i = 0; i < kWorkers; i++) std::thread([this] { Worker(); }).detach();
+    for (int i = 0; i < kWorkers; i++)
+      std::thread([this] {
+#if defined(__ANDROID__)
+        NameThread("gtav-warm");  // saved pipelines of earlier runs: off the fast cores, like the compilers
+        PinBackgroundThread();
+#endif
+        Worker();
+      }).detach();
   }
 
   // The pipeline `key` is needed this run (first use only does anything).
@@ -2972,7 +2997,7 @@ struct Backend::Impl {
           if (t.stencil_descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(t.stencil_descriptor);
           if (t.texture) {
             if (auto fs = fetch_input_sets.find(t.texture.get()); fs != fetch_input_sets.end()) {
-              dead_fetch_sets.push_back(std::move(fs->second));  // a frame in flight may use it
+              dead_fetch_sets.push_back({frame, std::move(fs->second)});  // a frame in flight may use it
               fetch_input_sets.erase(fs);
             }
             layouts.erase(t.texture.get());
@@ -2991,6 +3016,34 @@ struct Backend::Impl {
           REXLOG_INFO("[native] target cache: released {} render targets ({:.0f} MB), {} left ({:.0f} MB, budget {} MB, "
                       "low memory {})",
                       released, freed / 1048576.0, targets.size(), total / 1048576.0, budget >> 20, low_memory);
+      }
+    }
+    // Single-sampled MSAA scratch copies (one per format and size): like the targets they were kept
+    // for good, with their texture, view and descriptor. Released when idle above a small budget,
+    // or at once in low memory; the next resolve makes a new one.
+    {
+      uint64_t total = 0;
+      for (const auto& [key, t] : msaa_scratch)
+        if (t.texture) total += uint64_t(t.width) * t.height * 4;
+      constexpr uint64_t kScratchBudget = 32ull << 20;
+      if (total > kScratchBudget || low_memory) {
+        const uint64_t idle = low_memory ? 30 : 900;
+        for (auto it = msaa_scratch.begin(); it != msaa_scratch.end();) {
+          RenderTarget& t = it->second;
+          if (t.texture && frame - t.used_frame < idle) {
+            ++it;
+            continue;
+          }
+          if (!low_memory && total <= kScratchBudget * 3 / 4) break;
+          if (t.descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(t.descriptor);
+          if (t.view) dead_views.push_back(std::move(t.view));
+          if (t.texture) {
+            total -= uint64_t(t.width) * t.height * 4;
+            layouts.erase(t.texture.get());
+            dead_textures.push_back(std::move(t.texture));
+          }
+          it = msaa_scratch.erase(it);
+        }
       }
     }
     // Pipelines (`pipelines`) were kept for good too: every shader/state/format combination the game
@@ -3496,8 +3549,9 @@ struct Backend::Impl {
     return present;
   }
 
-  // Longest wait for one shader still being compiled (WaitForShader).
-  static constexpr int kShaderWaitMs = 20000;
+  // Longest wait for one shader still being compiled (WaitForShader): --gtav_native_shader_wait_ms
+  // (0 on Android: the record thread never stops for a compile).
+  int ShaderWaitMs() { return int(std::max(0.0, REXCVAR_GET(gtav_native_shader_wait_ms))); }
 
   RenderShader* Shader(uint64_t hash, bool pixel) {
     if (!hash) return nullptr;
@@ -3538,7 +3592,7 @@ struct Backend::Impl {
     }
     // Still being compiled (first launch): wait for it rather than skip the draw. The game draws some
     // things only once (lighting went black for the whole session, issues #4/#10).
-    if (!shader && WaitForShader(fmt::format("{}_{:016X}", pixel ? "ps" : "vs", hash), kShaderWaitMs)) {
+    if (!shader && WaitForShader(fmt::format("{}_{:016X}", pixel ? "ps" : "vs", hash), ShaderWaitMs())) {
       if (FILE* f = std::fopen(path.c_str(), "rb")) {
         std::fseek(f, 0, SEEK_END);
         data.resize(size_t(std::ftell(f)));
@@ -3615,7 +3669,7 @@ struct Backend::Impl {
       }
       old_texture = std::move(t.texture);
       if (auto it = fetch_input_sets.find(old_texture.get()); it != fetch_input_sets.end()) {
-        dead_fetch_sets.push_back(std::move(it->second));  // kept: a frame in flight may use it
+        dead_fetch_sets.push_back({frame, std::move(it->second)});  // kept: a frame in flight may use it
         fetch_input_sets.erase(it);
       }
       RetireFramebuffers();
@@ -5348,7 +5402,14 @@ struct Backend::Impl {
     // A shader that will never arrive (iPhone: no shader compiler, gtav_native_compile off) is not
     // waited for: holding frames for it froze the picture to ~1 frame a second in the prologue,
     // whose shaders the PC had not seen (they are saved to shader_cache for the next PC run).
-    if (!ps && d.ps_hash && can_compile_shaders) NoteLost(lost_ps, "ps", d, r);
+    // A pixel shader still being translated skips the draw: drawn without one, it went out
+    // depth-only under the same pipeline key and that pipeline stayed cached after the shader
+    // arrived (a surface drawn unlit for good). The frame is held until the shader is ready.
+    if (!ps && d.ps_hash && can_compile_shaders) {
+      stat_skipped++;
+      NoteLost(lost_ps, "ps", d, r);
+      return false;
+    }
     RenderTopologyInfo topo = Topology(d.primitive);
     if (topo.skip) {
       stat_skipped++;
@@ -6950,6 +7011,7 @@ struct Backend::Impl {
   RenderTarget& MsaaScratch(const RenderTarget* src) {
     uint64_t key = uint64_t(src->format) | uint64_t(src->width) << 16 | uint64_t(src->height) << 40;
     auto& t = msaa_scratch[key];
+    t.used_frame = frame;
     if (!t.texture) {
       t.format = src->format;
       t.width = src->width;
@@ -6974,7 +7036,13 @@ struct Backend::Impl {
   std::unique_ptr<RenderDescriptorSet> fetch_dest_set;  // storage views of the resolve textures
   std::unique_ptr<RenderPipelineLayout> fetch_layout;
   std::unordered_map<const RenderTexture*, std::unique_ptr<RenderDescriptorSet>> fetch_input_sets;
-  std::vector<std::unique_ptr<RenderDescriptorSet>> dead_fetch_sets;
+  // Sets of replaced targets: kept until the frames that could still name them finished. (This
+  // vector was never emptied: every grown or evicted target's input set stayed allocated.)
+  struct DeadFetchSet {
+    uint64_t frame;
+    std::unique_ptr<RenderDescriptorSet> set;
+  };
+  std::vector<DeadFetchSet> dead_fetch_sets;
   std::unordered_map<uint64_t, std::unique_ptr<RenderPipeline>> fetch_pipelines;
   uint32_t fetch_dest_next = 0;
 
@@ -7957,6 +8025,10 @@ void Backend::FrameComplete(uint32_t slot) {
   p.dead_views.clear();
   p.dead_textures.clear();
   p.dead_buffers.clear();
+  // Input descriptor sets of replaced targets (in-pass resolves): released once the frames that
+  // could still name them have finished (the vector used to grow for the whole run).
+  for (auto it = impl_->dead_fetch_sets.begin(); it != impl_->dead_fetch_sets.end();)
+    it = impl_->frame >= it->frame + 8 ? impl_->dead_fetch_sets.erase(it) : std::next(it);
   // Resolves the CPU may read (--gtav_native=on): into guest memory now that the GPU wrote them.
   if (!p.writebacks.empty()) {
     auto* mem = REX_KERNEL_MEMORY();

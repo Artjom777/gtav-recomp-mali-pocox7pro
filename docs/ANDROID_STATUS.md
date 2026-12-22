@@ -780,3 +780,27 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     (`--gtav_native_pass_gpu_times=true`), an A/B of `gtav_native_record_workers=0|2` now that the
     renderer records ~35-43 ms a frame on the POCO, and the thermal state. The 12-22 log ran at
     13-15 fps in the prologue after 20 minutes of pipeline compiles.
+
+- Freeze / fps collapse during play (POCO X7 Pro log 12-22, session 02:19-02:45):
+  - Cause: the record thread waited for the background shader compiler. `Shader()` called
+    `WaitForShader(name, 20000)` for every newly streamed shader; the game created 2,100 new
+    shaders in that session and each compile took ~1-3 s. The log has 58 hitches over 1 s
+    (53 dominated by "misses: shaders"), one of 62 s at guest frame 1794 (59 s of shader waits),
+    and 2-9 s stalls at 1799-1812, 7921-7927, 8360, 8435 etc. While a frame waited, the game
+    and the command processor waited behind it; the same frames also stalled the GPU (36 fence
+    timeouts, "GPU waited for the renderer" 14 s).
+  - `gtav_native_shader_wait_ms` (new): 0 on Android (skip the draw, hold the frame, show it
+    when the shader is ready), 20000 on desktop (unchanged).
+  - A pixel shader still being translated no longer draws depth-only: the pipeline key holds
+    the shader hashes, so the depth-only pipeline stayed cached after the shader arrived.
+  - `gtav_native_hold_wait_ms` on Android: 40 ms instead of 150 ms (15 repeated frames x 150 ms
+    was a 2 s stall per compile run).
+  - Pipeline warm-up workers on Android (`gtav-warm`) also run on the little cores.
+  - Leaks: `dead_fetch_sets` (input descriptor sets of replaced targets) was never emptied;
+    released 8 frames after its target was replaced. `msaa_scratch` (single-sampled MSAA copies:
+    texture, view, descriptor per format and size) was never released; now evicted when idle
+    above 32 MB or at once in low memory. (Checked, no leak: slot block chunks reset per frame,
+    captured D3D command buffers capped at 24, shader object maps bounded by guest addresses.)
+  - Not verified on the phone (no access). Remaining known slow spots in the log: record
+    ~35-54 ms a frame, pipeline compiles of 50-125 s while the GPU is loaded (394 pipelines in
+    the session), 56 pixel shaders without SPIR-V in a typical frame.
