@@ -940,3 +940,36 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     `early_fence`, load-op clears) stay as they were: they were neutral or worse on the phone.
     A GPU pass breakdown on the POCO (`--gtav_native_pass_gpu_times=true`) is still the missing
     data for the next real optimization.
+
+- Record-thread / CPU overhead pass (12-22, asked: cut record ms, check state caching, frames in flight
+  and ARM64 compile flags):
+  - State caching was already in `DrawBack` (pipeline, descriptor sets 0-3, depth bias, viewports,
+    scissor, push constants, vertex and index buffers are only bound when they change; `DrawState`,
+    `BindDrawSets`). One bind was still issued on every draw: the mobile constant set 4
+    (`setGraphicsDescriptorSetDynamic`, the per-draw dynamic UBO offsets). `DrawState` now caches that
+    set and its three offsets too; a bind is skipped when the previous draw used the same upload-ring
+    buffers at the same offsets. The cache is cleared together with the push constants (overlays bind
+    the same layout but not set 4).
+  - `BlendFrames`, `BlitTo` and `DrawCounter` use the same pipeline layout and descriptor sets 0-3 as
+    the draws, but reset the whole draw state (`kDsAll`) and made the next draw rebind layout, sets
+    0-3, vertex and index buffers. They now reset only the state they change (push, pipeline, viewports,
+    scissor, bias), like `ClearAttachment` already did.
+  - Frames in flight: `kFramesInFlight = 2`, one wait per frame is `Retire(slot)` (the fence of the
+    frame two frames back, before recording the new one), and no `vkDeviceWaitIdle` /
+    `vkQueueWaitIdle` is called in the frame path; the submit queue and present run on the submitter
+    thread, one `vkQueueSubmit` per frame (plus the in-between frame list in the same submit). No
+    change needed; 3 frames in flight would need 6 swap chain images with frame generation on (it
+    acquires 2 per frame) against the 5 the swap chain has.
+  - Upload ring, descriptor sets for constants, pipeline lookups and barrier dedup (`Transition` skips
+    a layout it is already in) already reuse per frame; `DeferredCommandList` publishes with one
+    atomic store per record and wakes workers in batches of 48.
+  - Compile flags: the CMake targets and the SDK already build Release with `-O3 -DNDEBUG` from the
+    NDK r29 toolchain and `armv8.2-a+lse+rcpc+dotprod` (LSE atomics, RCpc, dot product: present on
+    Cortex-A725 and the POCO X7's Cortex-A78/A55; a `cortex-a725`/armv9 target would crash the
+    POCO X7 build of the same APK, so the common baseline stays). Fixed: the `plume` Vulkan backend
+    (linked into `libgtav_fast.so`, not a target of the game's compile options) was still compiled
+    for the NDK's baseline `armv8-a` without LSE atomics; it now gets the same `-march`. The game
+    library built on the phone (`loader/src/install.cpp`, `tools/game_dll/build_game_dll.py`) was
+    `-O2`; it is now `-O3` on Android (the first start of the new APK rebuilds the game library
+    from the phone's discs, as after any shell change). LTO stays off: the Linux A/B (11-16) measured
+    no win from ThinLTO or -O3 on the recompiled code; the change here was not measured on the phone.

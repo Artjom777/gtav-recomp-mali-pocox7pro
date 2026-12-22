@@ -1248,7 +1248,7 @@ class Installer {
       // REX_FP_SINGLE_MODE (max-perf branch, Linux and Android): no denormal-mode switch around
       // FP instructions (fs/gtav_pch.h).
       flags = {L"--target=aarch64-linux-android30", L"-nostdinc++", L"-nostdlibinc", L"-fPIC",
-               L"-fno-semantic-interposition", L"-fno-stack-protector", L"-O2", L"-std=gnu++23",
+               L"-fno-semantic-interposition", L"-fno-stack-protector", L"-O3", L"-std=gnu++23",
                L"-march=armv8.2-a+lse+rcpc+dotprod", L"-fno-exceptions", L"-fno-rtti",
                L"-fno-threadsafe-statics", L"-fno-math-errno", L"-DREX_FP_SINGLE_MODE", L"-w", L"-isystem",
                (root_ / L"android" / L"include").wstring()};

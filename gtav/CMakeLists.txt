@@ -334,6 +334,12 @@ if(NOT WIN32)
 endif()
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/plume ${CMAKE_BINARY_DIR}/plume EXCLUDE_FROM_ALL)
 set_target_properties(plume PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(ANDROID)
+    # The Vulkan backend is the render thread's hottest code (command recording): it was linked into
+    # the game but compiled for the NDK's baseline armv8-a, without LSE atomics. Same target as the
+    # game code. (Release already builds with -O3 from the NDK toolchain.)
+    target_compile_options(plume PRIVATE -march=${GTAV_ARM64_MARCH} -fno-semantic-interposition)
+endif()
 option(GTAV_NATIVE_VALIDATION "Enable the Vulkan validation layer on the native renderer's instance" OFF)
 if(GTAV_NATIVE_VALIDATION)
     target_compile_definitions(plume PRIVATE VULKAN_VALIDATION_LAYER_ENABLED)

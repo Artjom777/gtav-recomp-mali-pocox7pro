@@ -2327,7 +2327,9 @@ struct Backend::Impl {
   // second added on top. One pipeline per destination format.
   std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> frame_gen_pipelines;
   bool BlendFrames(RenderCommandList* list, uint32_t a, uint32_t b, RenderFormat format) {
-    InvalidateDrawState();
+    // Same pipeline layout and sets 0-3 as the draws: only the state this function changes is
+    // reset (the draws' layout, descriptor sets and buffers stay bound).
+    ResetDrawState(kDsPush | kDsPipeline | kDsViewports | kDsScissor | kDsBias);
     auto& pipeline = frame_gen_pipelines[uint32_t(format)];
     if (!pipeline) {
       RenderGraphicsPipelineDesc desc;
@@ -2529,7 +2531,7 @@ struct Backend::Impl {
   }
 
   void BlitTo(RenderCommandList* list, uint32_t descriptor, RenderFormat format, bool alpha_view = false) {
-    InvalidateDrawState();
+    ResetDrawState(kDsPush | kDsPipeline | kDsViewports | kDsScissor | kDsBias);  // same layout and sets 0-3
     auto& pipeline = blit_pipelines[uint32_t(format) | (alpha_view ? 0x10000u : 0u)];
     if (!pipeline) {
       RenderGraphicsPipelineDesc desc;
@@ -2558,7 +2560,7 @@ struct Backend::Impl {
   RenderFormat digits_format = RenderFormat::UNKNOWN;
   void DrawCounter(RenderCommandList* list, uint32_t value, int32_t x, int32_t y, uint32_t scale,
                    RenderFormat format) {
-    InvalidateDrawState();
+    ResetDrawState(kDsPush | kDsPipeline | kDsViewports | kDsScissor | kDsBias);  // same layout and sets 0-3
     if (!digits_ps)
       digits_ps = device->createShader(g_native_digits_ps, sizeof(g_native_digits_ps), "PSDigits",
                                        RenderShaderFormat::SPIRV);
@@ -4677,6 +4679,14 @@ struct Backend::Impl {
     float bias[2] = {};  // constant, slope
     bool push_set = false;
     uint64_t push[3] = {};  // vs, ps, shared constant addresses
+#if GTAV_MOBILE
+    // Set 4 (dynamic constant buffers): the descriptor set and its three offsets. Skip the bind
+    // when the previous draw already bound the same set at the same offsets (consecutive draws
+    // with the same constants, e.g. a material's tiled-lighting rects).
+    bool const_set_bound = false;
+    RenderDescriptorSet* const_set = nullptr;
+    uint32_t const_offsets[3] = {};
+#endif
   };
   uint32_t bias_logged = 0;
   std::unordered_set<uint64_t> bias_seen;
@@ -4689,6 +4699,9 @@ struct Backend::Impl {
       return;
     }
     if (mask & kDsPush) ds.push_set = false;
+#if GTAV_MOBILE
+    if (mask & kDsPush) ds.const_set_bound = false;  // overlays bind the same layout but not set 4
+#endif
     if (mask & kDsPipeline) ds.pipeline = nullptr;
     if (mask & kDsViewports) ds.viewports = 0;
     if (mask & kDsScissor) ds.scissor = RenderRect{};
@@ -6433,7 +6446,12 @@ struct Backend::Impl {
 #if GTAV_MOBILE
     if (RenderDescriptorSet* cs = ConstantSet(rc, vsc.buffer, psc.buffer, shared.buffer)) {
       const uint32_t offsets[3] = {uint32_t(vsc.offset), uint32_t(psc.offset), uint32_t(shared.offset)};
-      list->setGraphicsDescriptorSetDynamic(cs, kConstantSet, offsets, 3);
+      if (!ds.const_set_bound || ds.const_set != cs || std::memcmp(ds.const_offsets, offsets, sizeof(offsets)) != 0) {
+        list->setGraphicsDescriptorSetDynamic(cs, kConstantSet, offsets, 3);
+        ds.const_set = cs;
+        std::memcpy(ds.const_offsets, offsets, sizeof(offsets));
+        ds.const_set_bound = true;
+      }
     }
 #endif
     if (ds.viewports != rec.viewports || std::memcmp(&ds.vp, &rec.vp, sizeof(rec.vp)) != 0 ||
