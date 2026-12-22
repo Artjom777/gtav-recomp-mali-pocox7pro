@@ -352,8 +352,9 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
 #elif defined(__ANDROID__)
 // Phone: on the 12-22 POCO log the street ran at 10-20 fps, so 15 repeated frames were 3 s of a
 // frozen picture at a time, over and over (8 holds in 33 s); the frame counter kept changing. A
-// repeat is now also cut off by the clock.
-#define GTAV_HOLD_MAX_MS_DEFAULT 300
+// repeat is now also cut off by the clock: 150 ms is a short stop at the city's 20-30 fps, not a
+// frozen picture the player sees as a micro-freeze.
+#define GTAV_HOLD_MAX_MS_DEFAULT 150
 #define GTAV_WARM_GATE_DEFAULT 0
 #define GTAV_WARM_KEEP_RUNS_DEFAULT 12
 #define GTAV_WARM_GATE_ALL_DEFAULT false
@@ -421,6 +422,19 @@ REXCVAR_DEFINE_BOOL(gtav_native_copy_resolves, GTAV_COPY_RESOLVES_DEFAULT, "GTAV
 REXCVAR_DEFINE_BOOL(gtav_native_hold_lost_frames, true, "GTAV",
                     "Show the previous frame again instead of a frame that lost draws to pipelines still "
                     "compiling");
+#if defined(__ANDROID__)
+// In the city textures stream in a few at a time on almost every frame. Holding the picture for
+// them was a frozen frame every second while driving; only a load-sized burst (the first street
+// frame decoded 392) holds the frame on the phone.
+#define GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT 32
+#else
+#define GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT 1
+#endif
+REXCVAR_DEFINE_INT32(gtav_native_hold_new_textures_min, GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT, "GTAV",
+                     "Native renderer (live): a frame is repeated for its new textures only when it created "
+                     "at least this many (1: every frame with a new texture; Android 32: a streaming scene "
+                     "creates a few textures on most frames, and holding for them froze the picture again and "
+                     "again)");
 REXCVAR_DEFINE_BOOL(gtav_native_async_pipelines, true, "GTAV",
                     "Create new pipelines on worker threads (the draw is skipped until ready) instead of "
                     "stalling the frame");
@@ -7223,7 +7237,7 @@ struct Backend::Impl {
   // A repeat that just ran out of time is not started again at once: the street loses draws on
   // nearly every frame (pipelines still compiling), and back-to-back holds kept the picture frozen
   // for most of the time while the frames behind it ran.
-  static constexpr double kHoldCooldownMs = 1000.0;
+  static constexpr double kHoldCooldownMs = 2000.0;
 #else
   static constexpr double kHoldCooldownMs = 0.0;
 #endif
@@ -7916,7 +7930,12 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
   if (s.converter_pool) s.converter_pool->Finish();  // the frame's vertex data is in upload memory
   // New textures this frame: the frame is held too, so textures do not appear one by one on screen
   // while an area streams in (the last complete frame stays up instead).
-  const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps || s.new_textures > 0;
+  // New textures hold the frame only when a load-sized burst arrives (--gtav_native_hold_new_textures_min).
+  // A few streamed textures a frame are normal in the city; holding for them froze the picture over
+  // and over while the fps counter kept changing (12-22 city mission report).
+  const bool hold_new_textures =
+      s.new_textures > 0 && s.new_textures >= uint32_t(std::max(1, REXCVAR_GET(gtav_native_hold_new_textures_min)));
+  const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps || hold_new_textures;
   if (lost)
     REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready, "
                 "{} new textures; first: {}",

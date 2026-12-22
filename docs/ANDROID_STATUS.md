@@ -846,3 +846,19 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     pipeline queue still grows. Sharp load spike when leaving the prologue: the first street frame
     decoded 392 new textures in one frame (1.5 s in record) and queued 56 pipelines (119 ms); the
     59 s of it was the shader wait that is now 0 on Android.
+
+- Micro-freezes with an endless "Preparing textures: N new" line in the city (12-22 report: prologue
+  40-50 fps, Lamar city mission 20-30 fps, constant micro-freezes and the label always up):
+  - Cause: a frame that created any new host texture was held like a frame that lost draws. In the
+    open world textures stream in a few at a time on almost every frame, so the picture repeated
+    again and again; the hold cooldown (1 s) turned that into a frozen picture every ~1.3 s, and
+    every repeated frame kept `Preparing textures` on screen.
+  - `gtav_native_hold_new_textures_min` (new): a frame is now held for new textures only when it
+    created at least this many. Android default 32 (a load-sized burst; the first street frame
+    decoded 392), 1 on the other platforms (unchanged). Streamed textures now appear live instead
+    of freezing the picture.
+  - Android repeat limits: at most 150 ms (`gtav_native_hold_max_ms`, was 300) and no new repeat
+    within 2 s of the last one (was 1 s): short stops instead of visible freezes.
+  - City fps (20-30): the record thread itself is the limit (~35-54 ms a frame in the prologue log);
+    not measured here on the city mission. A new phone log (`record ms`, `texture ms`, `hitch`,
+    `hold over`, `frame ... lost draws`) tells how much of the city time is record vs GPU.
