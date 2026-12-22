@@ -917,3 +917,26 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   two pictures per real frame (the real frame and a 50/50 blend of the last two real frames
   before it). Turn off if the blended frames look like a double image; "Faster (960x540)" in
   Anti-aliasing is still the only way to cut real per-frame cost.
+
+- Another leak / optimization pass (12-22, asked): leaks — every long-lived container in the
+  renderer was checked again and none grows without a bound any more: `textures`, `buffers`,
+  `targets`, `resolved`, `pipelines`, `layouts`, `dead_*`, `msaa_scratch` and the fetch sets all
+  evict or erase (see the entries above); `g_queries` and `written_back_hashes` now prune.
+  Still held for the whole run, but bounded by game content, not by time: the `shaders` map
+  (one entry per distinct guest shader, ~2,100 in a long session), `failed_pipelines` (one per
+  distinct key that failed three compiles), `interned_layouts` (one per vertex declaration),
+  `ubo_sets` (one per upload-ring chunk combination), the SPIR-V preload (`modules_`), and the
+  shader compiler's `g_seen`/`g_present`/`g_failed_names` sets (names on disk). The disk
+  pipeline cache (`shader_cache/vk_pipelines.bin`) is already saved and loaded. No further leak
+  fix was needed.
+  - Optimization: the only measured candidate left on the CPU side is multithreaded recording.
+    The journal's last phone A/B (12-22) says the record thread takes 35-43 ms of the frame on
+    the POCO X7 Pro, and on the S23 FE 2 record workers on the big cores cut recording by a
+    third (24-29 -> 17-20 ms) while the frame stayed the same there (the frame was limited by
+    the GPU and the game's own threads). On the POCO that is still unmeasured. "Max performance"
+    (phone preset) now sets `gtav_native_record_workers=2` ("Best image" sets it back to 0); the
+    "Record threads (experimental)" combo in the menu also sets it live, so A/B it by switching
+    presets and comparing the fps counter. Other measured-off knobs (`keep_targets`, `cube_every`,
+    `early_fence`, load-op clears) stay as they were: they were neutral or worse on the phone.
+    A GPU pass breakdown on the POCO (`--gtav_native_pass_gpu_times=true`) is still the missing
+    data for the next real optimization.

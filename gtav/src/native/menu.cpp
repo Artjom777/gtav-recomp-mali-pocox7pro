@@ -139,6 +139,12 @@ void ApplyPreset(bool best) {
   // uncapped without vsync.
   rex::cvar::SetFlagByName("gtav_fps_limit", best ? "60" : "0");
   SetBool("gtav_native_vsync", best);
+  // "Max performance" also records each frame's draws on two extra threads (big cores): on the
+  // POCO X7 Pro the recorder takes ~35-43 ms a frame, most of a 20-30 fps frame, and workers cut
+  // that part by about a third on a phone of the same class (S23 FE: 24-29 -> 17-20 ms); whether
+  // the frame follows depends on what else limits it there. Not yet measured on the POCO: switch
+  // presets and compare the fps above. "Best image" turns them off again.
+  rex::cvar::SetFlagByName("gtav_native_record_workers", best ? "0" : "2");
 #else
   if (!best) {
     rex::cvar::SetFlagByName("gtav_fps_limit", "0");
