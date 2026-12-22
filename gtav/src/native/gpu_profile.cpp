@@ -39,33 +39,33 @@ constexpr Profile kGeneric = {
 // shader asserts in the Adreno compiler.
 constexpr Profile kAdreno = {
     "adreno", "Adreno (system Vulkan driver)", Device::kAdreno, Family::kAdreno, Driver::kSystem, true,
-    false, true, true, true, true, true, 0.75};
+    false, true, true, true, true, true, 1.0};
 
 // Mali Valhall (G615, G720): no textureCompressionBC on the drivers shipped with POCO X7 / X7 Pro,
 // so DXT textures are decoded on the CPU. 64-bit integers are lowered anyway: the lowering is
 // valid on Mali and is also required when the POCO X7 runs the Mesa PanVK driver.
 constexpr Profile kMaliG720 = {
     "mali-g720", "Mali-G720 (system Vulkan driver)", Device::kMaliGeneric, Family::kMali, Driver::kSystem,
-    true, true, true, true, true, true, true, 0.75};
+    true, true, true, true, true, true, true, 1.0};
 constexpr Profile kMaliG615 = {
     "mali-g615", "Mali-G615 (system Vulkan driver)", Device::kMaliGeneric, Family::kMali, Driver::kSystem,
-    true, true, true, true, true, true, true, 0.75};
+    true, true, true, true, true, true, true, 1.0};
 
 // POCO X7 Pro: Dimensity 8400-Ultra, Mali-G720 MC7, ARM system driver r49p1 (Vulkan 1.3).
 constexpr Profile kPocoX7Pro = {
     "poco-x7-pro", "POCO X7 Pro (Mali-G720 MC7, ARM system driver)", Device::kPocoX7Pro, Family::kMali,
-    Driver::kSystem, true, true, true, true, true, true, true, 0.75};
+    Driver::kSystem, true, true, true, true, true, true, true, 1.0};
 
 // POCO X7: Dimensity 7300-Ultra, Mali-G615 MC2. The stock r44p1 driver shows a black picture with
 // some tile/aliasing paths, so the game prefers the Mesa PanVK custom driver (kbase CSF v11).
 constexpr Profile kPocoX7PanVk = {
     "poco-x7", "POCO X7 (Mali-G615 MC2, Mesa PanVK custom driver)", Device::kPocoX7, Family::kMali,
-    Driver::kPanVk, true, true, true, true, true, true, true, 0.75};
+    Driver::kPanVk, true, true, true, true, true, true, true, 1.0};
 
 // Fallback when the custom driver is not packaged or the user forces GTAV_GPU_DRIVER=system.
 constexpr Profile kPocoX7System = {
     "poco-x7-system", "POCO X7 (Mali-G615 MC2, ARM system driver fallback)", Device::kPocoX7, Family::kMali,
-    Driver::kSystem, true, true, true, true, true, true, true, 0.75};
+    Driver::kSystem, true, true, true, true, true, true, true, 1.0};
 
 const Profile* g_current = &kGeneric;
 

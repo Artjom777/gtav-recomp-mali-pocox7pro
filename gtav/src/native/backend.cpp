@@ -262,16 +262,10 @@ REXCVAR_DEFINE_BOOL(gtav_native_skip_depth_restore, true, "GTAV",
 REXCVAR_DEFINE_BOOL(gtav_native_point_float32, GTAV_POINT_FLOAT32_DEFAULT, "GTAV",
                     "Native renderer: nearest filtering for 32-bit float and depth (24_8) texture fetches (GPUs "
                     "without linear filtering for R32F / D32)");
-// Android: 0.75 (GPU -4..9 ms a frame on the throttled S23 FE; the SPIR-V there carries the constant).
-// iPhone: 0.75 too (13 mini: the 4-target G-buffer pass 9.9 -> 2.2 ms; owner: smoother, looks fine).
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-// iPhone 17 (A19): the Xbox's own 1280x720 holds 30 fps; the menu's Anti-aliasing goes 0.75-1.5.
+// Full standard resolution (1.0 = the Xbox's 1280x720 targets) on every platform, phones included:
+// the phone must show the standard picture, not a reduced one. Phones can lower it in the menu
+// (Resolution / anti-aliasing: 0.75 = 960x540, the old Android default) when they need the GPU time.
 #define GTAV_RENDER_SCALE_DEFAULT 1.0
-#elif GTAV_MOBILE
-#define GTAV_RENDER_SCALE_DEFAULT 0.75
-#else
-#define GTAV_RENDER_SCALE_DEFAULT 1.0
-#endif
 REXCVAR_DEFINE_DOUBLE(gtav_native_render_scale, GTAV_RENDER_SCALE_DEFAULT, "GTAV",
                       "Native renderer: render the full-width (1280) targets at this fraction of their size "
                       "(0.5-2: above 1 renders at a higher resolution than the Xbox 720p; read at start)");
@@ -836,6 +830,9 @@ class SpirvPreload {
           std::thread([this, device, created, workers, start] {
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), -1);  // THREAD_PRIORITY_BELOW_NORMAL
+#elif defined(__ANDROID__)
+            NameThread("gtav-spvmod");
+            PinBackgroundThread();
 #endif
             for (;;) {
               std::string name;
@@ -1108,6 +1105,11 @@ class PipelineCompiler {
           // Same class as the guest threads (the SDK runs them USER_INTERACTIVE): a lower one
           // starved behind them on the phone's two performance cores.
           pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#elif defined(__ANDROID__)
+          // Background compile: the little cores, so the frame's record thread and the game's
+          // threads keep the fast cores (pipeline compiles took 50-125 s while competing for them).
+          NameThread("gtav-pipecomp");
+          PinBackgroundThread();
 #endif
           Worker(device);
         }).detach();

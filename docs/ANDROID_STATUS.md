@@ -762,3 +762,21 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   stays up while a scene streams in, and the status overlay shows `Preparing textures: N new`
   (menu gets `pending_textures`; `Backend::PreparingTextures`), so textures no longer appear one by
   one on screen.
+
+- Performance for the POCO X7 Pro 60 fps target (standard picture, full native resolution):
+  - Default render scale is now 1.0 (1280x720, the Xbox's standard targets) on Android too; it was
+    0.75 (960x540) since 10-31, a reduced picture. The menu can still lower it. The Android GPU
+    profiles' `render_scale` field reads 1.0 to match.
+  - The phone preset "Best image" holds 60 fps with vsync (it locked 30 fps), with per-pixel sun
+    shadows and reflections every frame; "Max performance" stays uncapped.
+  - Background compile threads no longer take the fast cores: on Android the shader compiler
+    workers (`gtav-shader`, and the dxc/xenosrecomp processes they start, which inherit the CPU
+    mask), the pipeline compiler workers (`gtav-pipecomp`) and the SPIR-V module workers
+    (`gtav-spvmod`) run on the little cores (lower half of the CPUs) at low priority
+    (`PinBackgroundThread`, `thread_name.h`). The PID 8820 log of 12-22 showed pipeline compiles
+    of 50-125 s each and record-thread hitches of 60-250 ms while they competed for the fast
+    cores; the record thread has the prime core (`gtav_android_record_cores=3`).
+  - Still needed on the phone (not measured here, no phone access): GPU time by pass kind at 1.0
+    (`--gtav_native_pass_gpu_times=true`), an A/B of `gtav_native_record_workers=0|2` now that the
+    renderer records ~35-43 ms a frame on the POCO, and the thermal state. The 12-22 log ran at
+    13-15 fps in the prologue after 20 minutes of pipeline compiles.

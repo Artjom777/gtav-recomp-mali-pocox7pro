@@ -9,6 +9,11 @@
 #include <pthread.h>
 #include <time.h>
 #endif
+#if defined(__ANDROID__)
+#include <sched.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace gtav::native {
 inline void NameThread(const char* name) {  // at most 15 characters on Linux
@@ -24,6 +29,22 @@ inline void NameThread(const char* name) {  // at most 15 characters on Linux
   pthread_setname_np(pthread_self(), name);
 #endif
 }
+// Android: a background helper thread (shader and pipeline compiles) goes to the little cores
+// (the lower half of the CPUs) at low priority, so the renderer's record thread (prime core) and
+// the game's threads (middle cores) are not preempted by it. Child processes inherit the mask.
+inline void PinBackgroundThread() {
+#if defined(__ANDROID__)
+  const int n = int(sysconf(_SC_NPROCESSORS_CONF));
+  if (n >= 4) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int i = 0; i < n / 2; i++) CPU_SET(i, &set);
+    sched_setaffinity(0, sizeof(set), &set);
+  }
+  setpriority(PRIO_PROCESS, 0, 10);
+#endif
+}
+
 // CPU time the calling thread has used, in ms (0 where there is no cheap per-thread clock).
 inline double ThreadCpuMs() {
 #if defined(_WIN32)

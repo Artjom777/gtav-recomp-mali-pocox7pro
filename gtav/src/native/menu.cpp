@@ -133,9 +133,10 @@ void ApplyPreset(bool best) {
   rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", best ? kSafeGpuLag : kFastGpuLag);
 #endif
 #if GTAV_MENU_PHONE
-  // Phones: "Best image" is also the steady one, locked at 30 fps with vsync (sustained play heats
-  // the phone less and throttles later); "Max performance" runs uncapped.
-  rex::cvar::SetFlagByName("gtav_fps_limit", best ? "30" : "0");
+  // Phones: "Best image" holds 60 fps with vsync (the standard picture at full native resolution:
+  // 1280x720 targets, per-pixel sun shadows, reflections every frame); "Max performance" runs
+  // uncapped without vsync.
+  rex::cvar::SetFlagByName("gtav_fps_limit", best ? "60" : "0");
   SetBool("gtav_native_vsync", best);
 #else
   if (!best) {

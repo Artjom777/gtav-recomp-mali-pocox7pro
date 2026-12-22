@@ -13,6 +13,7 @@
 #include "constant_array_fix.h"
 #include "spirv_stamp.h"
 #include "paths.h"
+#include "thread_name.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -330,6 +331,10 @@ bool Compile(const std::string& name) {
 }
 
 void Worker() {
+  // Android: on the little cores at low priority (the dxc and xenosrecomp processes started here
+  // inherit the mask): a shader compile burst does not take the fast cores from the frame.
+  NameThread("gtav-shader");
+  PinBackgroundThread();
   for (;;) {
     std::string name;
     {
