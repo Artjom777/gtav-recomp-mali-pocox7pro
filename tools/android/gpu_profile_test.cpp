@@ -24,7 +24,7 @@ int main() {
     assert(p.family == Family::kMali);
     assert(p.preferred_driver == Driver::kSystem);
     assert(p.decode_bc && p.lower_int64 && p.use_ubo_constants && p.rect_on_cpu);
-    assert(p.render_scale == 0.75);
+    assert(p.render_scale == 1.0);  // standard native resolution (1280x720 targets)
   }
 
   // POCO X7 (regular): Dimensity 7300-Ultra, Mali-G615 MC2, custom PanVK driver when packaged.
