@@ -202,8 +202,17 @@ REXCVAR_DEFINE_INT32(gtav_native_texture_budget_mb, 1024, "GTAV",
 REXCVAR_DEFINE_INT32(gtav_native_buffer_budget_mb, GTAV_BUFFER_BUDGET_DEFAULT, "GTAV",
                      "Cached vertex/index buffer budget: buffers idle for 2 s are released above it (0: no limit)");
 REXCVAR_DEFINE_INT32(gtav_native_low_memory_mb, GTAV_LOW_MEMORY_DEFAULT, "GTAV",
-                     "iOS: below this much memory left before the OS kills the app, the texture and buffer caches "
-                     "shrink to half their budgets and release what was idle for 0.5 s (0: off)");
+                     "Mobile: below this much memory left (Android MemAvailable) before the OS kills the app, the "
+                     "texture, buffer and resolve caches shrink to half their budgets and release what was idle for "
+                     "0.5 s (0: off)");
+#if GTAV_MOBILE
+#define GTAV_RESOLVE_BUDGET_DEFAULT 256
+#else
+#define GTAV_RESOLVE_BUDGET_DEFAULT 512
+#endif
+REXCVAR_DEFINE_INT32(gtav_native_resolve_budget_mb, GTAV_RESOLVE_BUDGET_DEFAULT, "GTAV",
+                     "Resolve texture cache budget: superseded variants are released when idle, the newest ones "
+                     "when over it (unified memory)");
 REXCVAR_DEFINE_BOOL(gtav_native_lightvol_keep, true, "GTAV",
                     "Light-volume stencil marks keep the stencil where the volume is behind the scene "
                     "(no holes in the clouds over the sky)");
@@ -1711,7 +1720,42 @@ struct RenderTarget {
   std::unique_ptr<RenderTextureView> stencil_view;
 };
 
+// Approximate host bytes per pixel of a resolve format (for the resolve cache budget).
+static uint32_t FormatPixelBytes(RenderFormat f) {
+  switch (f) {
+    case RenderFormat::R8_UNORM:
+    case RenderFormat::R8_UINT:
+      return 1;
+    case RenderFormat::R16_UNORM:
+    case RenderFormat::R16_FLOAT:
+    case RenderFormat::R16_UINT:
+    case RenderFormat::R8G8_UNORM:
+    case RenderFormat::B5G6R5_UNORM:
+      return 2;
+    case RenderFormat::R32_FLOAT:
+    case RenderFormat::R32_UINT:
+    case RenderFormat::R16G16_UNORM:
+    case RenderFormat::R16G16_SNORM:
+    case RenderFormat::R16G16_FLOAT:
+    case RenderFormat::R8G8B8A8_UNORM:
+    case RenderFormat::B8G8R8A8_UNORM:
+      return 4;
+    case RenderFormat::R32G32_FLOAT:
+    case RenderFormat::R16G16B16A16_UNORM:
+    case RenderFormat::R16G16B16A16_SNORM:
+    case RenderFormat::R16G16B16A16_FLOAT:
+      return 8;
+    case RenderFormat::R32G32B32_FLOAT:
+    case RenderFormat::R32G32B32A32_FLOAT:
+      return 16;
+    default:
+      return 8;
+  }
+}
+
 struct ResolvedTexture {
+  uint64_t used_frame = 0;  // last frame written or fetched (EvictResolved)
+  uint64_t bytes = 0;       // host texture size, for the resolve cache budget
   std::unique_ptr<RenderTexture> texture;
   std::unique_ptr<RenderTextureView> view;
   std::unique_ptr<RenderFramebuffer> framebuffer;  // depth resolves draw into the texture
@@ -1945,6 +1989,26 @@ uint64_t SampledHash(const uint8_t* p, uint64_t size) {
 
 }  // namespace
 
+// Free memory the phone reports (MemAvailable in /proc/meminfo); 0 when it cannot be read.
+static uint64_t AvailableMemoryMb() {
+#if defined(__ANDROID__)
+  if (FILE* f = std::fopen("/proc/meminfo", "r")) {
+    char line[256];
+    unsigned long long kb = 0;
+    uint64_t result = 0;
+    while (std::fgets(line, sizeof(line), f)) {
+      if (std::sscanf(line, "MemAvailable: %llu kB", &kb) == 1) {
+        result = uint64_t(kb) >> 10;
+        break;
+      }
+    }
+    std::fclose(f);
+    return result;
+  }
+#endif
+  return 0;
+}
+
 struct Backend::Impl {
   RenderDevice* device = nullptr;
   std::unique_ptr<RenderDescriptorSet> texture_set, sampler_set;
@@ -2006,6 +2070,7 @@ struct Backend::Impl {
   };
   std::unordered_map<uint32_t, ResolveStamp> resolve_stamps;
   uint32_t stale_resolves_logged = 0;
+  uint32_t resolve_budget_logs = 0;
   uint32_t alpha_to_mask_logged = 0;
   uint32_t alpha_funcs_logged = 0;
   uint32_t zero_textures_logged = 0;
@@ -2056,20 +2121,35 @@ struct Backend::Impl {
   ResolvedTexture* LatestResolved(uint32_t address, bool depth_fetch, uint32_t width = 0, uint32_t height = 0) {
     if (depth_fetch) {
       auto d = resolved_depth.find(address);
-      if (d != resolved_depth.end()) return &resolved[d->second];
+      if (d != resolved_depth.end()) {
+        auto& r = resolved[d->second];
+        if (r.texture) {
+          r.used_frame = frame;
+          return &r;
+        }
+      }
     }
     if (width) {
       ResolvedTexture* best = nullptr;
       auto v = resolved_by_address.find(address);
       if (v != resolved_by_address.end())
         for (uint64_t key : v->second) {
-          auto& r = resolved[key];
+          auto it = resolved.find(key);
+          if (it == resolved.end() || !it->second.texture) continue;
+          auto& r = it->second;
           if (r.width == width && r.height == height && !r.depth_copy && (!best || r.serial > best->serial)) best = &r;
         }
-      if (best) return best;
+      if (best) {
+        best->used_frame = frame;
+        return best;
+      }
     }
     auto it = resolved_latest.find(address);
-    return it == resolved_latest.end() ? nullptr : &resolved[it->second];
+    if (it == resolved_latest.end()) return nullptr;
+    auto rit = resolved.find(it->second);
+    if (rit == resolved.end() || !rit->second.texture) return nullptr;
+    rit->second.used_frame = frame;
+    return &rit->second;
   }
   std::unordered_map<uint64_t, CachedTexture> textures;
   // Direct-mapped memo in front of `textures` (its map find was ~2% of the render thread at ~1,400
@@ -2666,16 +2746,120 @@ struct Backend::Impl {
   // still on the GPU). The slot memo and fetch cache are reset per frame, so nothing still
   // holds an evicted descriptor.
   uint32_t textures_evicted = 0;
+  // Resolve destinations (`resolved`) and the guest-layout copies made from them (`memory_images`,
+  // `untiled_views`) were never released: every new address, format or shape the game resolved
+  // added a host texture (and a descriptor) for good, ~220 of them (hundreds of MB) after a few
+  // minutes of play. Superseded variants are released once idle; the newest variant of an address
+  // only when the cache is over its budget (`--gtav_native_resolve_budget_mb`).
+  void EvictResolved(bool low_memory) {
+    if (frame % 60) return;
+    uint64_t total = 0;
+    for (const auto& [key, r] : resolved) total += r.bytes;
+    uint64_t budget = uint64_t(std::max(0, REXCVAR_GET(gtav_native_resolve_budget_mb))) << 20;
+    if (low_memory) budget /= 2;
+    const uint64_t idle_unused = low_memory ? 30 : 180;
+    const uint64_t idle_latest = low_memory ? 30 : 900;
+    uint64_t freed = 0;
+    uint32_t released = 0;
+    struct Cand {
+      uint64_t used, key;
+      bool pinned;  // the newest variant (or depth variant) of its address
+    };
+    std::vector<Cand> cands;
+    for (const auto& [key, r] : resolved) {
+      if (!r.texture || r.storage_index != ~0u) continue;  // (storage slots are never reused)
+      const uint32_t base = uint32_t(key);
+      bool pinned = resolved_depth.count(base) && resolved_depth[base] == key;
+      if (auto it = resolved_latest.find(base); it != resolved_latest.end() && it->second == key) pinned = true;
+      if (pinned) {
+        if (total - freed <= budget * 4 / 5) continue;
+        if (frame - r.used_frame < idle_latest) continue;
+      } else if (frame - r.used_frame < idle_unused) {
+        continue;
+      }
+      cands.push_back({r.used_frame, key, pinned});
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+      if (a.pinned != b.pinned) return !a.pinned;
+      return a.used < b.used;
+    });
+    for (const Cand& c : cands) {
+      auto it = resolved.find(c.key);
+      if (it == resolved.end()) continue;
+      ResolvedTexture& r = it->second;
+      if (c.pinned && total - freed <= budget * 4 / 5) break;
+      const uint32_t base = uint32_t(c.key);
+      if (r.descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(r.descriptor);
+      if (r.cube_descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(r.cube_descriptor);
+      if (r.bc1_descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(r.bc1_descriptor);
+      for (auto& [k, v] : r.subresource_targets) {
+        dead_framebuffers.push_back(std::move(v.second));
+        dead_views.push_back(std::move(v.first));
+      }
+      r.subresource_targets.clear();
+      if (r.discard_framebuffer) dead_framebuffers.push_back(std::move(r.discard_framebuffer));
+      if (r.framebuffer) dead_framebuffers.push_back(std::move(r.framebuffer));
+      if (r.cube_view) dead_views.push_back(std::move(r.cube_view));
+      if (r.view) dead_views.push_back(std::move(r.view));
+      if (r.bc1_view) dead_views.push_back(std::move(r.bc1_view));
+      if (r.bc1_texture) dead_textures.push_back(std::move(r.bc1_texture));
+      if (r.texture) dead_textures.push_back(std::move(r.texture));
+      total -= r.bytes;
+      freed += r.bytes;
+      released++;
+      resolved.erase(it);
+      if (auto lt = resolved_latest.find(base); lt != resolved_latest.end() && lt->second == c.key) resolved_latest.erase(lt);
+      if (auto dt = resolved_depth.find(base); dt != resolved_depth.end() && dt->second == c.key) resolved_depth.erase(dt);
+      if (auto va = resolved_by_address.find(base); va != resolved_by_address.end()) {
+        std::erase(va->second, c.key);
+        if (va->second.empty()) resolved_by_address.erase(va);
+      }
+      if (!resolved_latest.count(base) && !resolved_depth.count(base)) resolve_stamps.erase(base);
+    }
+    // The guest-layout copies: buffers (and untiled textures) for addresses no resolve uses now.
+    const uint64_t idle_copy = low_memory ? 30 : 600;
+    for (auto it = memory_images.begin(); it != memory_images.end();) {
+      const uint32_t base = it->first;
+      if (frame - it->second.used_frame < idle_copy || resolved_latest.count(base) || resolved_depth.count(base)) {
+        ++it;
+        continue;
+      }
+      if (it->second.buffer) dead_buffers.push_back(std::move(it->second.buffer));
+      it = memory_images.erase(it);
+    }
+    for (auto it = untiled_views.begin(); it != untiled_views.end();) {
+      const uint32_t base = it->first;
+      if (frame - it->second.used_frame < idle_copy || resolved_latest.count(base) || resolved_depth.count(base)) {
+        ++it;
+        continue;
+      }
+      if (it->second.buffer) dead_buffers.push_back(std::move(it->second.buffer));
+      if (it->second.view) dead_views.push_back(std::move(it->second.view));
+      if (it->second.texture) dead_textures.push_back(std::move(it->second.texture));
+      if (it->second.descriptor) pending_free_descriptors.push_back(it->second.descriptor);
+      it = untiled_views.erase(it);
+    }
+    if (released && (resolve_budget_logs++ < 20 || resolve_budget_logs % 100 == 0))
+      REXLOG_INFO("[native] resolve cache: released {} textures ({:.0f} MB), {} left ({:.0f} MB, budget {} MB, low memory {})",
+                  released, freed / 1048576.0, resolved.size(), total / 1048576.0, budget >> 20, low_memory);
+  }
+
   // Texture memory budget (--gtav_native_texture_budget_mb): the descriptor-based eviction below only
   // runs when the heap is nearly full, and the open world reached ~23,000 cached textures (several
   // GB) before that: on a unified-memory Mac with 8 GB the whole system swapped.
   void EvictTexturesOverBudget() {
     if (frame % 60) return;
-    // Low memory (iOS jetsam headroom): half the budgets, and anything idle for 30 frames may go.
+    // Low memory (iOS jetsam headroom, Android MemAvailable): half the budgets, and anything idle
+    // for 30 frames may go.
     bool low_memory = false;
 #if GTAV_MOBILE && defined(__APPLE__)
     if (const int32_t low = REXCVAR_GET(gtav_native_low_memory_mb); low > 0)
       low_memory = os_proc_available_memory() < (uint64_t(low) << 20);
+#elif defined(__ANDROID__)
+    if (const int32_t low = REXCVAR_GET(gtav_native_low_memory_mb); low > 0) {
+      const uint64_t avail = AvailableMemoryMb();
+      low_memory = avail && avail < uint64_t(low);
+    }
 #endif
     if (low_memory && low_memory_logs++ < 20)
       REXLOG_INFO("[native] low memory: caches shrink to half their budgets");
@@ -2728,11 +2912,15 @@ struct Backend::Impl {
       uint64_t target_bytes = 0;
       for (const auto& [key, t] : targets)
         if (t.texture) target_bytes += uint64_t(t.width) * t.height * std::max(1u, t.msaa) * 4;
+      uint64_t resolved_bytes = 0;
+      for (const auto& [key, r] : resolved) resolved_bytes += r.bytes;
       REXLOG_INFO("[native] caches: {} textures {:.0f} MB (budget {} MB), {} buffers {:.0f} MB; {} upload chunks "
-                  "({} MB), {} render targets (~{} MB at 4 B/px)",
+                  "({} MB), {} render targets (~{} MB at 4 B/px), {} resolves (~{} MB)",
                   textures.size(), total / 1048576.0, budget >> 20, buffers.size(), buffer_bytes / 1048576.0,
-                  upload_chunks, (upload_chunks * kUploadChunk) >> 20, targets.size(), target_bytes >> 20);
+                  upload_chunks, (upload_chunks * kUploadChunk) >> 20, targets.size(), target_bytes >> 20,
+                  resolved.size(), resolved_bytes >> 20);
     }
+    EvictResolved(low_memory);
     if (total <= budget) return;
     std::vector<std::pair<uint64_t, uint64_t>> idle;  // used_frame, key
     for (const auto& [key, t] : textures)
@@ -2855,6 +3043,7 @@ struct Backend::Impl {
       if (latest == resolved_latest.end()) continue;
       auto have = resolved.find(latest->second);
       if (have == resolved.end() || !have->second.texture || !(have->second.cube_faces >> rc.dest_face & 1)) continue;
+      have->second.used_frame = frame;
       const uint32_t target = regs::Color(r, int(source)).base;
       auto same_target = [&](const uint8_t* rr) {
         const auto there = regs::Surface(rr);
@@ -6254,6 +6443,8 @@ struct Backend::Impl {
     auto& variants = resolved_by_address[base];
     if (std::find(variants.begin(), variants.end(), variant) == variants.end()) variants.push_back(variant);
     dst.serial = ++resolve_serial;
+    dst.used_frame = frame;
+    dst.bytes = uint64_t(Sz(dw, s)) * Sz(dh, s) * 4;
     if (!dst.texture) {
       dst.texture = device->createTexture(RenderTextureDesc::ColorTarget(Sz(dw, s), Sz(dh, s), RenderFormat::R8G8B8A8_UNORM));
       dst.view = dst.texture->createTextureView(RenderTextureViewDesc::Texture2D(RenderFormat::R8G8B8A8_UNORM));
@@ -6313,6 +6504,7 @@ struct Backend::Impl {
   struct MemoryImage {
     std::unique_ptr<RenderBuffer> buffer;
     uint64_t gpu = 0, size = 0, serial = 0;
+    uint64_t used_frame = 0;  // last frame ResolvedMemory used it (EvictResolved)
     uint32_t endian = 0;  // the swap the image was written with (see ResolvedMemory)
   };
   std::unordered_map<uint32_t, MemoryImage> memory_images;
@@ -6324,6 +6516,7 @@ struct Backend::Impl {
   struct UntiledView {
     std::unique_ptr<RenderBuffer> buffer;
     uint64_t gpu = 0, size = 0, serial = 0;
+    uint64_t used_frame = 0;  // last frame LinearViewOfTiled used it (EvictResolved)
     std::unique_ptr<RenderTexture> texture;
     std::unique_ptr<RenderTextureView> view;
     uint32_t descriptor = 0, width = 0, height = 0, pitch = 0;
@@ -6343,6 +6536,7 @@ struct Backend::Impl {
     if (!pitch) pitch = (w + 31) & ~31u;
     if ((uint64_t(pitch) * h << g.bpp_log2) > g.size || pitch < w) return 0;  // reads past the resolve
     auto& u = untiled_views[address];
+    u.used_frame = frame;
     if (u.texture && u.serial == r.serial && u.width == w && u.height == h && u.pitch == pitch && u.format == r.format)
       return u.descriptor;
     if (untiled_logged < 20) {
@@ -6453,6 +6647,7 @@ struct Backend::Impl {
     if (!GuestLayoutOf(r, &g)) return 0;
     if (g.mode == 0 || g.mode == 3) g.endian = fetch_endian & 3;  // 16_16_16_16_FLOAT, 16_16_FLOAT
     auto& m = memory_images[address];
+    m.used_frame = frame;
     if (m.buffer && m.serial == r.serial && m.size >= g.size && m.endian == g.endian) return m.gpu;
     if (!m.buffer || m.size < g.size) {
       if (m.buffer) dead_buffers.push_back(std::move(m.buffer));
@@ -6962,6 +7157,8 @@ struct Backend::Impl {
     auto& variants = resolved_by_address[base];
     if (std::find(variants.begin(), variants.end(), variant) == variants.end()) variants.push_back(variant);
     dst.serial = ++resolve_serial;
+    dst.used_frame = frame;
+    dst.bytes = uint64_t(Sz(dw, s)) * Sz(dh, s) * FormatPixelBytes(dst_format) * layers;
     std::memcpy(dst.fetch_words, words, sizeof(dst.fetch_words));
     if (depth_resolve) resolved_depth[base] = variant;
     StampResolve(base, dw, dh);

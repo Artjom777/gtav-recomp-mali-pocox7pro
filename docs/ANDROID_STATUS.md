@@ -731,3 +731,13 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   keeps the furthest phase seen (never goes back), reads a 64 KB tail, and moves smoothly inside
   a phase towards the next one (time estimate, capped at 92% of the gap); `Write` still uses the
   generated file count.
+- Resolve cache leak and Android low-memory handling: the resolve destinations (`resolved`, plus the
+  guest-layout copies `memory_images`/`untiled_views`) were never released, so every address,
+  format or shape the game resolved added a host texture (and descriptor) for good: 174 -> 222
+  resolves in 3 minutes of the prologue, ~920 MB of Mali GPU memory (GL mtrack). `backend.cpp`
+  now tracks the last frame each resolve was written/fetched and its size, releases superseded
+  variants after 180 idle frames (`EvictResolved`, also drops guest-layout copies), keeps the
+  newest variant of an address until the cache passes `--gtav_native_resolve_budget_mb` (256 MB
+  mobile, halved in low memory). Low memory (`gtav_native_low_memory_mb`) now also works on
+  Android, from `/proc/meminfo` `MemAvailable` (it was iOS-only). The periodic `caches:` line
+  lists the resolve count and size.
