@@ -973,3 +973,31 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     `-O2`; it is now `-O3` on Android (the first start of the new APK rebuilds the game library
     from the phone's discs, as after any shell change). LTO stays off: the Linux A/B (11-16) measured
     no win from ThinLTO or -O3 on the recompiled code; the change here was not measured on the phone.
+
+- Separate POCO X7 Pro ARMv9.2-A APK, choppy sound, and the new phone defaults (12-22, asked):
+  - **ARMv9.2-A APK** (`gtav-recomp-release-pocox7pro-armv9.apk`): a second CI build (`matrix` in
+    `.github/workflows/build.yml`) compiles the SDK (`GTAV_ARM64_MARCH=armv9.2-a`,
+    `GTAV_SDK_SUFFIX=-v9` -> `out/{build,install}/android-arm64-v9`), the release layout
+    (`-DGTAV_ARM64_MARCH=armv9.2-a`, which also covers `plume`) and packages it
+    (`build_apk.sh` `SDK_PREFIX` / `APK_NAME`). The shared `gtav-recomp-release-pocox7pro-pocox7.apk`
+    stays ARMv8.2-A (POCO X7's Cortex-A78/A55 cannot run ARMv9 instructions). The game library
+    built on the phone (`loader/src/install.cpp` `ArmV9Target`, `build_game_dll.py`
+    `GTAV_ARM64_MARCH`) uses `-march=armv9.2-a` only on the POCO X7 Pro (model "POCO X7 Pro"
+    / "2412DPC0", SoC MT6899; `SetupActivity` now sets `GTAV_DEVICE_MODEL`/`GTAV_SOC_MODEL` for
+    it) and the ARMv8.2-A baseline everywhere else, so the common APK still works on the POCO X7.
+    Not built or run on the phone here (no phone tunnel).
+  - **Choppy sound**: on Android the audio is mixed and fed to AAudio in 5.3 ms pieces (256 samples
+    at 48 kHz) by the SDK's "Audio Worker" thread (the game's XAudio render callback) and SDL's
+    "SDLAudioP<id>" playback thread. `android_threads.cpp` did not manage either (only
+    `XThread`/`gtav-` names), so they ran at normal priority on any core, behind the job threads
+    (`nice -8`) and next to the hash workers on the slow cores; SDL also fails to raise its own
+    audio thread on Android (`pthread_setschedparam(SCHED_OTHER, max)` is rejected). They are now
+    placed like the game's audio mixer: `gtav_android_audio_nice` default changed 0 -> -12 and
+    pinned to the upper half of the CPUs (the fast cores). Not verified by ear (no phone).
+  - **Defaults** (no graphics cut, resolution not reduced): `gtav_native_render_scale` default on
+    Android is 1.5 ("Best (1920x1080)", the highest choice in the phone menu; other platforms
+    stay 1.0); `gtav_native_record_workers` default 2 on Android ("Max performance" preset);
+    `GameActivity.RELEASE_ARGS` `gpu_skip_rendering_lag_ms` 6 -> 4 ("Low GPU latency" on);
+    `gtav_settings.ini` version 3 migration on Android applies the same once to an existing file
+    (1920x1080, `ApplyPreset(false)`), then saves. Any item can still be changed in the menu.
+    The 1920x1080 default costs GPU time: it is chosen as asked, not measured on the phone.

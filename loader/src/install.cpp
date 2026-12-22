@@ -1149,6 +1149,29 @@ class Installer {
 
   //--- compile and link ------------------------------------------------------
 
+  // ARMv9.2-A target for the game library built on the phone: true on the POCO X7 Pro
+  // (Dimensity 8400-Ultra, Cortex-A725 = ARMv9.2-A), false on every other phone (the shared
+  // ARMv8.2-A baseline). GTAV_ARM64_MARCH in the environment overrides the choice (any value
+  // with armv9 or a725 selects ARMv9.2-A). The device name comes from SetupActivity via
+  // GTAV_DEVICE_MODEL / GTAV_SOC_MODEL (Build.MANUFACTURER + Build.MODEL, Build.SOC_MODEL).
+  static bool ArmV9Target() {
+    if (const char* env = getenv("GTAV_ARM64_MARCH")) {
+      std::string v = Lower(env);
+      return v.find("armv9") != std::string::npos || v.find("a725") != std::string::npos;
+    }
+    std::string m;
+    for (const char* name : {"GTAV_DEVICE_MODEL", "GTAV_SOC_MODEL"}) {
+      if (const char* v = getenv(name)) {
+        m += ' ';
+        m += v;
+      }
+    }
+    m = Lower(m);
+    // MT6899 = Dimensity 8400-Ultra (Cortex-A725 cores); the model names cover a missing SoC value.
+    return m.find("poco x7 pro") != std::string::npos || m.find("poco x7pro") != std::string::npos ||
+           m.find("2412dpc0") != std::string::npos || m.find("mt6899") != std::string::npos;
+  }
+
   static int JobCount() {
     // GTAV_JOBS=N: at most N compilers at a time (a machine busy with something else).
     if (const char* env = getenv("GTAV_JOBS")) {
@@ -1242,16 +1265,18 @@ class Installer {
                L"-fno-threadsafe-statics", L"-fno-math-errno", L"-DREX_FP_SINGLE_MODE", L"-w", L"-isystem",
                (root_ / L"ios" / L"include").wstring()};
     } else if (android_) {
-      // Android phones, from any host: aarch64, API 30, ARMv8.2 (LSE atomics; Snapdragon 845 and
-      // newer). Freestanding like the others: no NDK headers; simde from the package's android/.
+      // Android phones, from any host: aarch64, API 30. ARMv9.2-A on the POCO X7 Pro
+      // (Dimensity 8400-Ultra, Cortex-A725); the ARMv8.2-A baseline (LSE atomics; Snapdragon 845
+      // and newer) on every other phone, because the POCO X7's Cortex-A78/A55 cannot run ARMv9
+      // instructions. Freestanding like the others: no NDK headers; simde from the package's android/.
       // Keep in sync with tools/game_dll/build_game_dll.py (CXXFLAGS_ANDROID).
       // REX_FP_SINGLE_MODE (max-perf branch, Linux and Android): no denormal-mode switch around
       // FP instructions (fs/gtav_pch.h).
       flags = {L"--target=aarch64-linux-android30", L"-nostdinc++", L"-nostdlibinc", L"-fPIC",
                L"-fno-semantic-interposition", L"-fno-stack-protector", L"-O3", L"-std=gnu++23",
-               L"-march=armv8.2-a+lse+rcpc+dotprod", L"-fno-exceptions", L"-fno-rtti",
-               L"-fno-threadsafe-statics", L"-fno-math-errno", L"-DREX_FP_SINGLE_MODE", L"-w", L"-isystem",
-               (root_ / L"android" / L"include").wstring()};
+               ArmV9Target() ? L"-march=armv9.2-a" : L"-march=armv8.2-a+lse+rcpc+dotprod", L"-fno-exceptions",
+               L"-fno-rtti", L"-fno-threadsafe-statics", L"-fno-math-errno", L"-DREX_FP_SINGLE_MODE", L"-w",
+               L"-isystem", (root_ / L"android" / L"include").wstring()};
     } else {
 #ifdef _WIN32
     flags = {L"--target=x86_64-pc-windows-msvc", L"-nostdinc++", L"-nostdlibinc", L"-O2",

@@ -131,7 +131,14 @@ REXCVAR_DEFINE_BOOL(gtav_native_slot_memo, true, "GTAV",
                     "Native renderer: reuse texture-slot descriptors within a frame (slot and fetch-block memos)");
 REXCVAR_DEFINE_BOOL(gtav_native_const_reuse, true, "GTAV",
                     "Native renderer: reuse the previous draw's shared constant block and skip unchanged push constants");
-REXCVAR_DEFINE_INT32(gtav_native_record_workers, 0, "GTAV",
+#if defined(__ANDROID__)
+// Android default (12-22, asked: "max performance" by default): the phone's "Max performance"
+// preset records each frame's draws on two extra threads. Live; the menu and the presets change it.
+#define GTAV_RECORD_WORKERS_DEFAULT 2
+#else
+#define GTAV_RECORD_WORKERS_DEFAULT 0
+#endif
+REXCVAR_DEFINE_INT32(gtav_native_record_workers, GTAV_RECORD_WORKERS_DEFAULT, "GTAV",
                      "Native renderer: threads that finish the frame's draws (constants, vertex data, binds, the "
                      "Vulkan calls) behind the render thread, which only prepares them (targets, textures, "
                      "pipelines). 0: the render thread does both. Live");
@@ -278,7 +285,14 @@ REXCVAR_DEFINE_BOOL(gtav_native_point_float32, GTAV_POINT_FLOAT32_DEFAULT, "GTAV
 // Full standard resolution (1.0 = the Xbox's 1280x720 targets) on every platform, phones included:
 // the phone must show the standard picture, not a reduced one. Phones can lower it in the menu
 // (Resolution / anti-aliasing: 0.75 = 960x540, the old Android default) when they need the GPU time.
+#if defined(__ANDROID__)
+// Android default (12-22, asked): the highest resolution choice the phone menu has ("Best
+// (1920x1080)", render scale 1.5), drawn above 1280x720 and scaled down to the screen. The menu
+// can still pick a lower one; nothing else about the picture changes.
+#define GTAV_RENDER_SCALE_DEFAULT 1.5
+#else
 #define GTAV_RENDER_SCALE_DEFAULT 1.0
+#endif
 REXCVAR_DEFINE_DOUBLE(gtav_native_render_scale, GTAV_RENDER_SCALE_DEFAULT, "GTAV",
                       "Native renderer: render the full-width (1280) targets at this fraction of their size "
                       "(0.5-2: above 1 renders at a higher resolution than the Xbox 720p; read at start)");

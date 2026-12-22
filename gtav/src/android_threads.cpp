@@ -65,8 +65,18 @@ REXCVAR_DEFINE_BOOL(gtav_android_background_little, true, "GTAV",
 REXCVAR_DEFINE_INT32(gtav_android_job_nice, -8, "GTAV",
                      "Android: nice value of the game's job threads, the ones the game itself raised "
                      "above normal (live)");
-REXCVAR_DEFINE_INT32(gtav_android_audio_nice, 0, "GTAV",
-                     "Android: nice value of the game's audio mixer thread (live)");
+// Audio on Android (12-22, choppy sound fix): the sound is mixed and fed to the device in 5.3 ms
+// pieces (256 samples at 48 kHz) by the SDK's "Audio Worker" thread (it runs the game's XAudio
+// render callback) and the "SDLAudio" playback thread (it fills the AAudio buffers). Neither was
+// managed here, so both ran at normal priority on any core, behind the job threads (-8) and next
+// to the hash workers on the slow cores; a late piece becomes a gap in the output (a crackle or
+// a jerk in the sound). The game's own audio mixer thread (guest priority 16 and up) gets the
+// same value. -12: above every other thread of the game (main -10, jobs -8). Live.
+// (S23 FE A/B with the game's audio thread at -10, not pinned: fps 32.4 | 31.3, 30.4 | 29.8,
+// 26.9 | 26.5 - a few percent, the price paid here for steady sound. Not measured on the POCO.)
+REXCVAR_DEFINE_INT32(gtav_android_audio_nice, -12, "GTAV",
+                     "Android: nice value of the audio threads (the game's audio mixer, the SDK's Audio "
+                     "Worker and SDL audio thread) (live)");
 REXCVAR_DEFINE_INT32(gtav_android_render_nice, 0, "GTAV",
                      "Android: nice value of the game's render thread (live)");
 REXCVAR_DEFINE_INT32(gtav_android_other_nice, 0, "GTAV",
@@ -210,11 +220,18 @@ void PlaceThreads(int main, int n, const Roles& r) {
       std::fclose(f);
     }
     // (A new thread carries its creator's name until it names itself: left for the next pass.)
-    if (std::strncmp(name, "XThread", 7) != 0 && std::strncmp(name, "gtav-", 5) != 0) continue;
+    const bool gtav = std::strncmp(name, "XThread", 7) == 0 || std::strncmp(name, "gtav-", 5) == 0;
+    // Audio threads: the SDK's Audio Worker (runs the game's XAudio render callback, the mixer) and
+    // SDL's "SDLAudioP<id>" playback thread. See gtav_android_audio_nice.
+    const bool audio_sdk = std::strncmp(name, "SDLAudio", 8) == 0 || std::strncmp(name, "Audio Worker", 12) == 0;
+    if (!gtav && !audio_sdk) continue;
     const int priority = GuestPriority(name);
-    const bool job = priority >= 1 && priority <= 15;
-    const int nice = job ? r.job : priority >= 16 ? r.audio : tid == render ? r.render : r.other;
-    const int cores = job ? r.job_cores : 0;
+    const bool job = gtav && priority >= 1 && priority <= 15;
+    const bool audio = !job && (audio_sdk || (gtav && priority >= 16));
+    const int nice = job ? r.job : audio ? r.audio : tid == render ? r.render : r.other;
+    // Job threads follow job_cores; audio threads run on the upper half of the CPUs (the fast
+    // cores) so a short wake-up is not spent in a queue behind the slow cluster.
+    const int cores = job ? r.job_cores : audio ? 3 : 0;
     Placed& p = g_placed[tid];
     if (p.nice != nice && setpriority(PRIO_PROCESS, id_t(tid), nice) == 0) p.nice = nice;
     if (p.cores != cores && SetAffinity(tid, cores ? n / 2 : 0, cores == 2 ? n - 2 : n - 1)) p.cores = cores;

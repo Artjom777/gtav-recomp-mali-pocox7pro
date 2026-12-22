@@ -15,7 +15,10 @@ source ~/android-tools/env.sh
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 APP=$ROOT/tools/android/app
 OUT=$ROOT/build/android/apk
-SDK_LIB=$ROOT/rexglue-sdk/out/install/android-arm64/lib
+# SDK_PREFIX: the SDK install to package (default android-arm64; the POCO X7 Pro ARMv9.2-A APK
+# uses rexglue-sdk/out/install/android-arm64-v9). APK_NAME: output file name for RELEASE=1.
+SDK_PREFIX=${SDK_PREFIX:-$ROOT/rexglue-sdk/out/install/android-arm64}
+SDK_LIB=$SDK_PREFIX/lib
 SDL_JAVA=$ROOT/rexglue-sdk/thirdparty/sdl3/android-project/app/src/main/java
 BT=$ANDROID_HOME/build-tools/36.0.0
 JAR=$ANDROID_HOME/platforms/android-36/android.jar
@@ -43,7 +46,7 @@ NAME=gtav-recomp
 # The setup screen's library (SetupActivity) is in both: it has no game code.
 LIBS=("$ROOT/build/android/libmain.so" "$ROOT/build/android-dll/libgtav_setup.so")
 if [ "${RELEASE:-0}" = 1 ]; then
-  NAME=gtav-recomp-release
+  NAME=${APK_NAME:-gtav-recomp-release}
   LIBS=("$ROOT/build/android-dll/libmain.so" "$ROOT/build/android-dll/libgtav_fast.so"
         "$ROOT/build/android-dll/libgtav_setup.so")
   # KEEP_DEBUGGABLE=1: a release-layout APK that run-as can enter (phone tests only, never shipped).
@@ -58,7 +61,7 @@ ASSETS=()
 if [ "${RELEASE:-0}" = 1 ]; then
   TC_LLVM=$ROOT/build/android-llvm/out TC_DXC=$ROOT/build/android-dxc/out TC_XR=$ROOT/build/android-xr/out
   for f in "$TC_LLVM/clang" "$TC_LLVM/lld" "$TC_DXC/dxc" "$TC_DXC/libdxcompiler.so" "$TC_XR/XenosRecomp" \
-           "$ROOT/rexglue-sdk/out/install/android-arm64/bin/rexglue"; do
+           "$SDK_PREFIX/bin/rexglue"; do
     [ -f "$f" ] || { echo "missing $f (tools/android/build_llvm.sh, build_dxc.sh, build_xr.sh, build_sdk.sh)"; exit 1; }
   done
   mkdir -p assets
@@ -77,7 +80,7 @@ if [ "${RELEASE:-0}" = 1 ]; then
   cp "$TC_DXC/dxc" $L/libdxc_exe.so
   cp "$TC_DXC/libdxcompiler.so" $L/libdxcompiler.so
   cp "$TC_XR/XenosRecomp" $L/libxenosrecomp_exe.so
-  cp "$ROOT/rexglue-sdk/out/install/android-arm64/bin/rexglue" $L/librexglue_exe.so
+  cp "$SDK_PREFIX/bin/rexglue" $L/librexglue_exe.so
 fi
 "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-debug stage/lib/arm64-v8a/*.so
 cp base.apk unaligned.apk

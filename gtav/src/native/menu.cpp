@@ -88,7 +88,7 @@ std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 
 // Written into gtav_settings.ini; a file from an older version gets that version's corrections
 // once when it is loaded (LoadSettings).
-constexpr int kSettingsVersion = 2;
+constexpr int kSettingsVersion = 3;
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
@@ -136,7 +136,9 @@ void ApplyPreset(bool best) {
 #if GTAV_MENU_PHONE
   // Phones: "Best image" holds 60 fps with vsync (the standard picture at full native resolution:
   // 1280x720 targets, per-pixel sun shadows, reflections every frame); "Max performance" runs
-  // uncapped without vsync.
+  // uncapped without vsync, with low GPU latency and two record threads, and is the Android
+  // default since 12-22 (cvar defaults in backend.cpp + the version 3 migration in LoadSettings).
+  // Neither preset lowers any graphics setting or the resolution.
   rex::cvar::SetFlagByName("gtav_fps_limit", best ? "60" : "0");
   SetBool("gtav_native_vsync", best);
   // "Max performance" also records each frame's draws on two extra threads (big cores): on the
@@ -603,6 +605,18 @@ void LoadSettings() {
     if (version < 2 && rex::cvar::GetFlagByName("gpu_skip_rendering_lag_ms") == kFastGpuLag) {
       rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", kSafeGpuLag);
       REXLOG_INFO("[native] settings from before version 2: GPU lag back to {} ms", kSafeGpuLag);
+    }
+#endif
+#if defined(__ANDROID__)
+    // Version 3 (12-22, asked): the Android defaults are now the highest resolution in the menu
+    // ("Best (1920x1080)", render scale 1.5), low GPU latency (4 ms) and the "Max performance"
+    // preset, with no graphics setting or the resolution lowered (per-pixel sun shadows and
+    // reflections stay on). A saved file from before gets these once; every item can still be
+    // changed in the menu afterwards.
+    if (version >= 1 && version < 3) {
+      rex::cvar::SetFlagByName("gtav_native_render_scale", "1.5");
+      ApplyPreset(false);
+      REXLOG_INFO("[native] settings from before version 3: 1920x1080, low GPU latency, Max performance preset");
     }
 #endif
     if (version < kSettingsVersion) {

@@ -52,9 +52,13 @@ LDFLAGS_MACOS = ["-arch", "arm64", "-platform_version", "macos", "15.0", "15.0",
 # SSE intrinsics from simde, and linked like Linux. It needs libgtav_fast.so and librexruntime.so
 # from the APK: the hooks, the bridge and the kernel imports bind to them, memcpy & co. and log2f
 # to bionic through their dependencies, all inside the one tree libmain.so dlopens.
+# ARMv9.2-A for the POCO X7 Pro (Cortex-A725): GTAV_ARM64_MARCH=armv9.2-a; the default keeps the
+# ARMv8.2-A baseline that also runs on the POCO X7 (Cortex-A78/A55). Same rule as ArmV9Target in
+# loader/src/install.cpp.
+ANDROID_MARCH = os.environ.get("GTAV_ARM64_MARCH", "armv8.2-a+lse+rcpc+dotprod")
 CXXFLAGS_ANDROID = ["--target=aarch64-linux-android30", "-nostdinc++", "-nostdlibinc", "-fPIC",
                     "-fno-semantic-interposition", "-fno-stack-protector", "-O3", "-std=gnu++23",
-                    "-march=armv8.2-a+lse+rcpc+dotprod", "-fno-exceptions", "-fno-rtti",
+                    f"-march={ANDROID_MARCH}", "-fno-exceptions", "-fno-rtti",
                     "-fno-threadsafe-statics", "-fno-math-errno", "-DREX_FP_SINGLE_MODE", "-w"]
 LDFLAGS_ANDROID = ["-shared", "-soname", "libgtav_game.so", "-Bsymbolic", "-z", "now", "-z", "relro",
                    "-z", "noexecstack", "-z", "max-page-size=16384", "--hash-style=gnu", "-O1"]

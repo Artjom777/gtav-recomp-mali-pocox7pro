@@ -77,6 +77,17 @@ public class SetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // The device name lets the on-phone game build pick its target: ARMv9.2-A on the POCO X7
+        // Pro (Cortex-A725), ARMv8.2-A everywhere else (loader/src/install.cpp, ArmV9Target).
+        try {
+            String deviceModel = (android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL).trim();
+            android.system.Os.setenv("GTAV_DEVICE_MODEL", deviceModel, true);
+            if (android.os.Build.VERSION.SDK_INT >= 31 && android.os.Build.SOC_MODEL != null) {
+                android.system.Os.setenv("GTAV_SOC_MODEL", android.os.Build.SOC_MODEL, true);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "device env: " + e);
+        }
         prefs = getSharedPreferences("setup", MODE_PRIVATE);
         if (!GameActivity.isReleaseLayout(this)) {
             // Developer APK (game code inside libmain.so, files pushed with adb): no setup.
