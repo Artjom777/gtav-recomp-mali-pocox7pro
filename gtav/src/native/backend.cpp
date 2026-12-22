@@ -349,6 +349,14 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
 #define GTAV_WARM_GATE_DEFAULT 300
 #define GTAV_WARM_KEEP_RUNS_DEFAULT 0
 #define GTAV_WARM_GATE_ALL_DEFAULT true
+#elif defined(__ANDROID__)
+// Phone: on the 12-22 POCO log the street ran at 10-20 fps, so 15 repeated frames were 3 s of a
+// frozen picture at a time, over and over (8 holds in 33 s); the frame counter kept changing. A
+// repeat is now also cut off by the clock.
+#define GTAV_HOLD_MAX_MS_DEFAULT 300
+#define GTAV_WARM_GATE_DEFAULT 0
+#define GTAV_WARM_KEEP_RUNS_DEFAULT 12
+#define GTAV_WARM_GATE_ALL_DEFAULT false
 #else
 #define GTAV_HOLD_MAX_MS_DEFAULT 0
 #define GTAV_WARM_GATE_DEFAULT 0
@@ -358,7 +366,7 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
 REXCVAR_DEFINE_INT32(gtav_native_hold_max_ms, GTAV_HOLD_MAX_MS_DEFAULT, "GTAV",
                      "Native renderer (live): --gtav_native_hold_lost_frames repeats the last complete frame for "
                      "at least this long (and --gtav_native_hold_max_frames frames) before frames with draws "
-                     "missing are shown");
+                     "missing are shown (iPhone); on Android it is the longest a repeat may last (300 ms)");
 #if defined(__ANDROID__)
 #define GTAV_HOLD_WAIT_DEFAULT 40.0  // 15 repeated frames x 150 ms froze the phone for 2 s per compile
 #else
@@ -1129,7 +1137,7 @@ class PipelineCompiler {
           // Background compile: the little cores, so the frame's record thread and the game's
           // threads keep the fast cores (pipeline compiles took 50-125 s while competing for them).
           NameThread("gtav-pipecomp");
-          PinBackgroundThread();
+          PinBackgroundThread(0);  // the draws wait on these compiles: not below the shader translators
 #endif
           Worker(device);
         }).detach();
@@ -7211,6 +7219,15 @@ struct Backend::Impl {
   uint32_t held_descriptor = 0, held_width = 0, held_height = 0, held_frames = 0, held_run = 0;
   bool hold_spent = false;  // the hold ran out during this run of lost frames: live frames until a complete one
   std::chrono::steady_clock::time_point held_since;  // start of this run of repeated frames
+#if defined(__ANDROID__)
+  // A repeat that just ran out of time is not started again at once: the street loses draws on
+  // nearly every frame (pipelines still compiling), and back-to-back holds kept the picture frozen
+  // for most of the time while the frames behind it ran.
+  static constexpr double kHoldCooldownMs = 1000.0;
+#else
+  static constexpr double kHoldCooldownMs = 0.0;
+#endif
+  std::chrono::steady_clock::time_point held_cooldown_until;  // no new repeat before this
   uint32_t shown_with_holes = 0;                     // frames shown with draws missing (the flicker count)
   RenderFormat held_format = RenderFormat::UNKNOWN;
   bool held_valid = false;
@@ -7229,10 +7246,25 @@ struct Backend::Impl {
     // "Preparing shaders" line instead of appearing piece by piece.
     const auto now = std::chrono::steady_clock::now();
     const double held_ms = held_run ? std::chrono::duration<double, std::milli>(now - held_since).count() : 0;
-    if (lost && held_valid && !hold_spent && !pipeline_warmer.GateActive() &&
-        held_run >= uint32_t(std::max(1, REXCVAR_GET(gtav_native_hold_max_frames))) &&
-        held_ms >= REXCVAR_GET(gtav_native_hold_max_ms))
-      hold_spent = true;
+    const uint32_t max_frames = uint32_t(std::max(1, REXCVAR_GET(gtav_native_hold_max_frames)));
+    const double max_ms = REXCVAR_GET(gtav_native_hold_max_ms);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // iPhone: at least this long (and frames) while the picture is not shown anyway.
+    const bool limit_reached = held_run >= max_frames && held_ms >= max_ms;
+#else
+    // Elsewhere: at most (whichever limit comes first). On Android the clock is what bounds a
+    // repeat on slow frames: 15 frames of a 20 fps street were 3 s of frozen picture.
+    const bool limit_reached = held_run >= max_frames || (max_ms > 0 && held_ms >= max_ms);
+#endif
+    if (lost && held_valid && !hold_spent && !pipeline_warmer.GateActive()) {
+      if (limit_reached) {
+        hold_spent = true;
+        if (kHoldCooldownMs > 0)
+          held_cooldown_until = now + std::chrono::milliseconds(int64_t(kHoldCooldownMs));
+      } else if (kHoldCooldownMs > 0 && now < held_cooldown_until) {
+        hold_spent = true;  // a repeat ran out of time less than a second ago: show the frame live
+      }
+    }
     if (held_run && (!lost || hold_spent))
       REXLOG_INFO("[native] hold over: the last complete frame stayed up for {} frames, {:.0f} ms{}", held_run,
                   held_ms, hold_spent ? " (frames with draws missing are shown from here)" : "");

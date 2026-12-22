@@ -32,7 +32,10 @@ inline void NameThread(const char* name) {  // at most 15 characters on Linux
 // Android: a background helper thread (shader and pipeline compiles) goes to the little cores
 // (the lower half of the CPUs) at low priority, so the renderer's record thread (prime core) and
 // the game's threads (middle cores) are not preempted by it. Child processes inherit the mask.
-inline void PinBackgroundThread() {
+// `nice` is the priority: 10 for the shader translators (throughput), 0 for the pipeline compiles
+// (the draws of the frame wait on them: at nice 10, behind four shader translators on the same
+// four little cores, one pipeline compile took 16 s on average and up to 187 s).
+inline void PinBackgroundThread(int nice = 10) {
 #if defined(__ANDROID__)
   const int n = int(sysconf(_SC_NPROCESSORS_CONF));
   if (n >= 4) {
@@ -41,7 +44,9 @@ inline void PinBackgroundThread() {
     for (int i = 0; i < n / 2; i++) CPU_SET(i, &set);
     sched_setaffinity(0, sizeof(set), &set);
   }
-  setpriority(PRIO_PROCESS, 0, 10);
+  setpriority(PRIO_PROCESS, 0, nice);
+#else
+  (void)nice;
 #endif
 }
 

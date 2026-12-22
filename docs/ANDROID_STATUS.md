@@ -815,3 +815,34 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     100-250 ms" are new resolve variants/targets being created (one-off).
   - Upload chunks: Android used 64 MB chunks (2 x 64 MB = 128 MB held); now 32 MB like iPhone
     (a frame uploads at most ~7.6 MB in the log), the extra chunk is taken only when needed.
+
+- Prologue room crates missing, frozen picture on the street with a changing fps counter (12-22 report):
+  - The prologue log (session 02:27-02:46) shows 7,500 of 7,501 "lost draws" frames caused by
+    pipelines still compiling, 7,227 frames shown with missing draws, and every frame's draws
+    waited on a queue that reached 98 pipelines. `vkCreateGraphicsPipelines` took 1.8-16.8 s on
+    average and up to 187 s per pipeline in play (the same pipelines warmed up in 2 s for 83 at
+    boot). A prop whose pipeline sits in that queue is missing until its turn: the crates in the
+    prologue room and the street props.
+  - The pixel-shader skip (9331530) matters here: a draw whose pixel shader was not ready used to go
+    out depth-only under its real pipeline key (cached for the rest of the session) or blocked the
+    frame in `WaitForShader` for up to 20 s, so the crate surfaces could stay wrong or arrive long
+    after the room was left. It now skips the draw without caching anything and shows it when the
+    shader is ready.
+  - The "freeze with a running fps counter" is the frame repeat (`gtav_native_hold_lost_frames`):
+    guest frames kept running and were presented, but the screen kept showing the last complete
+    frame. With 15 held frames at the street's 10-20 fps a repeat lasted 3 s or more, and repeats
+    ran back to back (02:30:49, 02:31:00, 02:31:04, 02:31:08, 02:31:12, 02:31:17, 02:31:21: about
+    23 s of frozen picture in 33 s). The counters in those frames were ~40 ms of pipeline wait
+    each (`gtav_native_hold_wait_ms`), which is why each repeat took 15 x ~200 ms.
+  - Hold limits: on Android a repeat now ends at whichever limit comes first, 15 frames or 300 ms
+    (`gtav_native_hold_max_ms`, was 0 = no time limit), and a new repeat does not start within
+    1 s of the last one (a scene that loses draws on every frame otherwise holds most of its
+    frames). iPhone keeps its "at least 5 s" rule; desktop is unchanged.
+  - Pipeline compiles on Android run on the little cores at normal priority
+    (`PinBackgroundThread(0)`): at nice 10 behind the four shader translators (`nice 5`) a
+    compile starved (16 s average against 30-80 ms at boot).
+  - Not verified on the phone (no tunnel): the crates and the street need a run with this build;
+    a new log (`hitch`, `pipeline compiles`, `hold over`, `frame ... lost draws`) tells whether the
+    pipeline queue still grows. Sharp load spike when leaving the prologue: the first street frame
+    decoded 392 new textures in one frame (1.5 s in record) and queued 56 pipelines (119 ms); the
+    59 s of it was the shader wait that is now 0 on Android.
