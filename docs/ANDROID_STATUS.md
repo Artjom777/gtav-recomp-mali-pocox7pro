@@ -903,3 +903,17 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     map (bounded by the shader folder, ~3,600, but held for the run: GPU memory, not a leak),
     `g_object_hash`/`g_object_ucode_hash`/`g_object_consts` (bounded by guest shader object
     addresses; entries are overwritten when the heap reuses an address).
+
+- Frame generation on by default (12-22, asked: a built-in FSR 3 to raise the 20-30 fps without
+  cutting graphics): AMD FSR 3 itself cannot be built in here. FSR 3 upscaling and its frame
+  generation both need per-pixel motion vectors (plus AMD's FidelityFX shader set); the Xbox 360
+  GTA V renderer has no motion-vector pass and this renderer replays the guest's GPU commands, so
+  there is nothing to feed them. What changed instead: `gtav_native_frame_gen` (menu "Frame
+  generation (FSR-style)") is now **on by default**, and its gate no longer needs the frame time to
+  be 1.6x the best recent one (that never fired at a steady 20-30 fps). Now an in-between frame is
+  made whenever the smoothed frame time is over 20 ms (below 50 fps) and under 100 ms (loading
+  hitches and pauses are not doubled), in every scene. The render resolution (1280x720) and all
+  graphics settings stay as they are: the scene itself is not made cheaper, the screen just gets
+  two pictures per real frame (the real frame and a 50/50 blend of the last two real frames
+  before it). Turn off if the blended frames look like a double image; "Faster (960x540)" in
+  Anti-aliasing is still the only way to cut real per-frame cost.

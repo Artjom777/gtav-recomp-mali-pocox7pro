@@ -66,10 +66,10 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
                       "Diagnostic: when the GPU frame averages over this (ms, over a 300-frame report), time the "
                       "next 60 frames pass by pass and log the table (at most three a run; 0: never)");
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
-REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, false, "GTAV",
-                    "Native renderer: frame generation. When the game runs slower than its own best recent frames, the "
-                    "screen also shows an in-between frame (a 50/50 blend of the last two frames) between two real "
-                    "frames; best with VSync on");
+REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, true, "GTAV",
+                    "Native renderer: frame generation (on by default). In slower scenes the screen shows an in-between "
+                    "frame (a 50/50 blend of the last two real frames) before each real frame, so the picture updates "
+                    "twice as often without lowering the render resolution or any graphics setting; best with VSync on");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 extern "C" long long gtav_ios_clear_metal_cache();  // ios_setup.mm; bytes removed
 #endif
@@ -1634,20 +1634,18 @@ class Renderer {
     }
     auto main_submit_end = std::chrono::steady_clock::now();
     bool shot = front && WantShot(frame.index);
-    // Frame generation (--gtav_native_frame_gen): an in-between frame is made only when the game's
-    // frame time is well above its own best recent time (it does not keep the display busy).
+    // Frame generation (--gtav_native_frame_gen, on by default): an in-between frame is made while
+    // the game is slower than 50 fps (frame time over 20 ms, at most 100 ms: loading hitches and
+    // pauses are not doubled), so the screen updates twice per real frame without touching the
+    // render resolution or any graphics setting.
     const auto gen_now = std::chrono::steady_clock::now();
     const double gen_dt = gen_last_frame_.time_since_epoch().count()
                               ? std::chrono::duration<double, std::milli>(gen_now - gen_last_frame_).count()
                               : 0.0;
     gen_last_frame_ = gen_now;
-    if (gen_dt > 0.0 && gen_dt < 200.0) {
-      gen_ema_ms_ = gen_ema_ms_ > 0.0 ? gen_ema_ms_ * 0.9 + gen_dt * 0.1 : gen_dt;
-      gen_min_ms_ = gen_min_ms_ > 0.0 ? std::min(gen_ema_ms_, gen_min_ms_ + 0.02) : gen_ema_ms_;
-    }
+    if (gen_dt > 0.0 && gen_dt < 250.0) gen_ema_ms_ = gen_ema_ms_ > 0.0 ? gen_ema_ms_ * 0.9 + gen_dt * 0.1 : gen_dt;
     const bool gen_wanted = REXCVAR_GET(gtav_native_frame_gen) && front && !shot &&
-                            !(backend_ok_ && backend_.Dumping()) && gen_ema_ms_ > gen_min_ms_ * 1.6 &&
-                            gen_ema_ms_ > 10.0 && gen_ema_ms_ < 80.0;
+                            !(backend_ok_ && backend_.Dumping()) && gen_ema_ms_ > 20.0 && gen_ema_ms_ < 100.0;
     const bool gen_hist_ok = gen_wanted && EnsureGenHistory(swapchain_->getWidth(), swapchain_->getHeight());
     bool gen = gen_hist_ok && gen_prev_valid_;
     uint32_t image = 0, gen_image = 0;
@@ -2267,7 +2265,7 @@ class Renderer {
   uint32_t gen_w_ = 0, gen_h_ = 0, gen_cur_ = 0;
   bool gen_have_hist_ = false, gen_prev_valid_ = false;
   std::chrono::steady_clock::time_point gen_last_frame_{};
-  double gen_ema_ms_ = 0, gen_min_ms_ = 0;
+  double gen_ema_ms_ = 0;
   // Record workers: the command lists of a frame's chunks after the first, per slot and pair like
   // lists_ (reset with them); chunk_used_ of them were recorded into.
   std::vector<std::unique_ptr<plume::RenderCommandList>> chunk_lists_[Backend::kFramesInFlight][2];

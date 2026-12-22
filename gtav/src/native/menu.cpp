@@ -328,9 +328,10 @@ void Build(uint32_t fps, double frame_ms) {
           "Driving and flying are tuned for the Xbox's 30 fps: above it steering and handling get too fast.\n"
           "On: vehicles run at 30 fps, on foot the limit above applies.");
     check("VSync", "gtav_native_vsync", "Wait for the display refresh: no tearing, fps capped at the refresh rate.");
-    check("Frame generation", "gtav_native_frame_gen",
-          "On: slower scenes also show an in-between frame (a 50/50 blend of the last two\n"
-          "frames) between two real frames, so movement looks smoother. Best with VSync on.");
+    check("Frame generation (FSR-style)", "gtav_native_frame_gen",
+          "On by default: in slower scenes an in-between frame (a 50/50 blend of the last two\n"
+          "real frames) is shown before each real frame, so the picture updates twice as often\n"
+          "at the same render resolution and graphics settings. Best with VSync on.");
     check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };
   auto accuracy = [&] {
