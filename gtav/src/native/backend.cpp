@@ -2589,6 +2589,8 @@ struct Backend::Impl {
   // black flickers): pipeline still compiling, vertex shader or pixel shader SPIR-V not ready
   // (a missing pixel shader draws depth-only).
   uint32_t lost_pipeline = 0, lost_vs = 0, lost_ps = 0;
+  uint32_t new_textures = 0;  // host textures created this frame (new guest textures; HoldFront waits)
+  uint32_t held_new_textures = 0;  // new textures of the frame whose decode the hold is waiting on
   double pipeline_wait_ms = 0;  // this frame's waits for background pipeline compiles
 
   // A draw whose pipeline is still compiling in the background waits for it while this frame's
@@ -3898,6 +3900,7 @@ struct Backend::Impl {
       dead_views.push_back(std::move(t.view));
     }
     if (!t.texture) {
+      new_textures++;
       t.format = dec.format;
       t.texture = device->createTexture(
           dec.volume ? RenderTextureDesc::Texture3D(dec.width, dec.height, dec.depth, 1, dec.format)
@@ -7164,12 +7167,14 @@ struct Backend::Impl {
     if (!lost) hold_spent = false;
     if (lost && held_valid && !hold_spent) {
       if (!held_run++) held_since = now;
+      held_new_textures = new_textures;
       if (++held_frames <= 10 || held_frames % 100 == 0)
         REXLOG_INFO("[native] frame lost draws: showing the previous frame instead ({} so far)", held_frames);
       *descriptor = held_descriptor;
       return held.get();
     }
     held_run = 0;
+    held_new_textures = 0;
     // Shown with draws missing (no complete frame yet, or the repeat ran out): it is not kept as
     // the frame to repeat.
     if (lost) return nullptr;
@@ -7552,6 +7557,7 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
   }
   s.grow_list = list;
   s.stat_draws = s.stat_skipped = s.stat_pipelines_created = s.stat_textures = s.stat_rewritten = 0;
+  s.new_textures = 0;
   s.notes.clear();
   s.take_notes = REXCVAR_GET(gtav_native_flicker_catch);
   s.t_shader = s.t_pipeline = s.t_texture = s.t_resolve = 0;
@@ -7804,10 +7810,13 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
     }
   }
   if (s.converter_pool) s.converter_pool->Finish();  // the frame's vertex data is in upload memory
-  const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps;
+  // New textures this frame: the frame is held too, so textures do not appear one by one on screen
+  // while an area streams in (the last complete frame stays up instead).
+  const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps || s.new_textures > 0;
   if (lost)
-    REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready; first: {}",
-                f.index, s.lost_pipeline, s.lost_vs, s.lost_ps, s.lost_first);
+    REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready, "
+                "{} new textures; first: {}",
+                f.index, s.lost_pipeline, s.lost_vs, s.lost_ps, s.new_textures, s.lost_first);
   s.lost_pipeline = s.lost_vs = s.lost_ps = 0;
   s.pipeline_wait_ms = 0;
   s.lost_first.clear();
@@ -7871,8 +7880,12 @@ const std::vector<Backend::DrawNote>& Backend::LastNotes() const { return impl_-
 uint32_t Backend::Preparing() const {
   const uint32_t gate = impl_->pipeline_warmer.GateLeft();
   if (!impl_->held_run && !gate) return 0;
-  return std::max(1u, gate + uint32_t(std::max(0, impl_->pipeline_compiler.outstanding.load(std::memory_order_acquire))));
+  const uint32_t n = gate + uint32_t(std::max(0, impl_->pipeline_compiler.outstanding.load(std::memory_order_acquire)));
+  if (!n && impl_->held_new_textures) return 0;  // only the picture's new textures are pending
+  return std::max(1u, n);
 }
+
+uint32_t Backend::PreparingTextures() const { return impl_->held_run ? impl_->held_new_textures : 0; }
 
 uint32_t Backend::TakeWarmCompiled() { return impl_->pipeline_warmer.TakeCompiled(); }
 
@@ -7937,6 +7950,8 @@ void Backend::FrameComplete(uint32_t slot) {
   pending.clear();
   // Views and framebuffers reference their textures: release them first.
   p.dead_framebuffers.clear();
+  for (const auto& t : p.dead_textures)
+    if (t) impl_->layouts.erase(t.get());  // destroyed: no stale layout under a reused pointer
   p.dead_views.clear();
   p.dead_textures.clear();
   p.dead_buffers.clear();

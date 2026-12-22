@@ -608,7 +608,8 @@ void SetNotice(const std::string& text, double seconds) {
   g_notice_until = {};
 }
 
-ImDrawData* Frame(uint32_t w, uint32_t h, uint32_t fps, double frame_ms, uint32_t pending_shaders) {
+ImDrawData* Frame(uint32_t w, uint32_t h, uint32_t fps, double frame_ms, uint32_t pending_shaders,
+                  uint32_t pending_textures) {
   const bool touch_overlay = touch::Visible();
   std::string notice;
   {
@@ -657,19 +658,31 @@ ImDrawData* Frame(uint32_t w, uint32_t h, uint32_t fps, double frame_ms, uint32_
                       IM_COL32(0, 0, 0, 200), 6.0f * g_scale);
     dl->AddText(at, IM_COL32(255, 220, 120, 255), notice.c_str());
   }
-  if (pending_shaders) {
+  if (pending_shaders || pending_textures) {
     // First launch: the game's shaders are translated on this machine while it boots; the picture
     // can stay dark until they are done. Later launches reuse them. Also shown while the picture
-    // waits for pipelines (after an update the graphics driver compiles them all again).
-    char text[128];
-    std::snprintf(text, sizeof(text), "Preparing shaders: %u left", pending_shaders);
+    // waits for pipelines (after an update the graphics driver compiles them all again) and for
+    // new textures (held until the frame has none, so they do not appear one by one on screen).
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const ImVec2 size = ImGui::CalcTextSize(text);
     const float pad = 8.0f * g_scale;
-    const ImVec2 at(float(w) - size.x - 3 * pad, 3 * pad);
-    dl->AddRectFilled(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + size.x + pad, at.y + size.y + pad),
-                      IM_COL32(0, 0, 0, 170), 4.0f * g_scale);
-    dl->AddText(at, IM_COL32(255, 255, 255, 255), text);
+    float y = 3 * pad;
+    auto line = [&](const char* text) {
+      const ImVec2 size = ImGui::CalcTextSize(text);
+      const ImVec2 at(float(w) - size.x - 3 * pad, y);
+      dl->AddRectFilled(ImVec2(at.x - pad, at.y - pad), ImVec2(at.x + size.x + pad, at.y + size.y + pad),
+                        IM_COL32(0, 0, 0, 170), 4.0f * g_scale);
+      dl->AddText(at, IM_COL32(255, 255, 255, 255), text);
+      y += size.y + 2 * pad;
+    };
+    char text[128];
+    if (pending_shaders) {
+      std::snprintf(text, sizeof(text), "Preparing shaders: %u left", pending_shaders);
+      line(text);
+    }
+    if (pending_textures) {
+      std::snprintf(text, sizeof(text), "Preparing textures: %u new", pending_textures);
+      line(text);
+    }
   }
   ImGui::Render();
   ImDrawData* data = ImGui::GetDrawData();

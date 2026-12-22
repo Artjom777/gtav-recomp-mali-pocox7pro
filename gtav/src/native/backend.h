@@ -65,6 +65,7 @@ class Backend {
   // Pipelines still to compile while the picture waits for them (the last complete frame is being
   // repeated, or the start-up warm-up of the last runs' pipelines is going); 0: nothing to show.
   uint32_t Preparing() const;
+  uint32_t PreparingTextures() const;
   // Pipelines the warm-up compiled since the last call (for the pipeline cache save).
   uint32_t TakeWarmCompiled();
   // Times the next `frames` frames pass by pass (as --gtav_native_pass_gpu_times does) and logs the

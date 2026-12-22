@@ -753,3 +753,12 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   buffer entries after 2 s idle (0.5 s low memory). Freed targets release their texture, views,
   descriptors, framebuffers and fetch set through the per-frame deferred frees (a target with a
   pending deferred clear is skipped).
+
+- Texture layout map leak and textures shown before they are ready: `layouts` (per-texture current
+  layout) kept an entry for every host texture ever transitioned, also after the texture was
+  destroyed (a stale layout under a reused pointer, and a map entry per texture forever). Entries
+  are now dropped for the parked dead textures in `FrameComplete`. Frames that created new host
+  textures (`new_textures`) are held like frames with compiling pipelines: the last complete frame
+  stays up while a scene streams in, and the status overlay shows `Preparing textures: N new`
+  (menu gets `pending_textures`; `Backend::PreparingTextures`), so textures no longer appear one by
+  one on screen.
