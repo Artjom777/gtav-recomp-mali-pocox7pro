@@ -66,6 +66,10 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
                       "Diagnostic: when the GPU frame averages over this (ms, over a 300-frame report), time the "
                       "next 60 frames pass by pass and log the table (at most three a run; 0: never)");
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
+REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, false, "GTAV",
+                    "Native renderer: frame generation. When the game runs slower than its own best recent frames, the "
+                    "screen also shows an in-between frame (a 50/50 blend of the last two frames) between two real "
+                    "frames; best with VSync on");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 extern "C" long long gtav_ios_clear_metal_cache();  // ios_setup.mm; bytes removed
 #endif
@@ -966,9 +970,11 @@ class Renderer {
       for (int k = 0; k < 2; k++) {
         lists_[i][k] = queue_cmd_->createCommandList();
         present_lists_[i][k] = queue_cmd_->createCommandList();
+        gen_lists_[i][k] = queue_cmd_->createCommandList();
       }
       fences_[i] = device_->createCommandFence();
       acquires_[i] = device_->createCommandSemaphore();
+      gen_acquires_[i] = device_->createCommandSemaphore();
       gpu_times_[i] = device_->createQueryPool(2);
     }
     CreateFramebuffers();
@@ -1032,8 +1038,43 @@ class Renderer {
   std::chrono::steady_clock::time_point surface_retry_{}, surface_back_{};
 #endif
 
+  // Frame generation history textures (screen size, swap chain format): gen_cur_ holds the frame
+  // being shown, gen_cur_ ^ 1 the previous one. Dropped (and their descriptors freed) whenever the
+  // framebuffers are rebuilt: a resize or a new window surface changes the size.
+  void DropGenHistory() {
+    for (int i = 0; i < 2; i++) {
+      if (gen_desc_[i] && backend_ok_) backend_.ReleaseBlitTexture(gen_desc_[i]);
+      gen_desc_[i] = 0;
+      gen_hist_view_[i].reset();
+      gen_hist_[i].reset();
+    }
+    gen_have_hist_ = false;
+    gen_prev_valid_ = false;
+    gen_cur_ = 0;
+    gen_w_ = gen_h_ = 0;
+  }
+  bool EnsureGenHistory(uint32_t w, uint32_t h) {
+    if (gen_have_hist_ && gen_w_ == w && gen_h_ == h) return gen_desc_[0] && gen_desc_[1];
+    DropGenHistory();
+    if (!backend_ok_ || !w || !h) return false;
+    for (int i = 0; i < 2; i++) {
+      gen_hist_[i] = device_->createTexture(plume::RenderTextureDesc::ColorTarget(w, h, kSwapchainFormat));
+      if (!gen_hist_[i]) return false;
+      gen_hist_view_[i] = gen_hist_[i]->createTextureView(plume::RenderTextureViewDesc::Texture2D(kSwapchainFormat));
+      if (!gen_hist_view_[i]) return false;
+      gen_desc_[i] = backend_.RegisterBlitTexture(gen_hist_[i].get(), gen_hist_view_[i].get());
+      if (!gen_desc_[i]) return false;
+    }
+    gen_w_ = w;
+    gen_h_ = h;
+    gen_have_hist_ = true;
+    REXLOG_INFO("[native] frame generation: history textures {}x{}", w, h);
+    return true;
+  }
+
   void CreateFramebuffers() {
     framebuffers_.clear();
+    DropGenHistory();
     if (swapchain_->isEmpty()) return;  // no images (surface lost or zero size)
     for (uint32_t i = 0; i < swapchain_->getTextureCount(); i++) {
       const plume::RenderTexture* color = swapchain_->getTexture(i);
@@ -1419,13 +1460,17 @@ class Renderer {
       resetting_[slot][used].store(1, std::memory_order_relaxed);
       plume::RenderCommandList* a = lists_[slot][used].get();
       plume::RenderCommandList* b = present_lists_[slot][used].get();
+      plume::RenderCommandList* g = gen_lists_[slot][used].get();
+      const bool reset_gen = gen_used_[slot][used];
+      gen_used_[slot][used] = false;
       std::vector<plume::RenderCommandList*> chunks;  // (record workers: the lists of the frame's other chunks)
       for (uint32_t i = 0; i < chunk_used_[slot][used]; i++) chunks.push_back(chunk_lists_[slot][used][i].get());
       chunk_used_[slot][used] = 0;
       std::atomic<int>* flag = &resetting_[slot][used];
-      resetter_.Push([a, b, flag, chunks = std::move(chunks)] {
+      resetter_.Push([a, b, g, reset_gen, flag, chunks = std::move(chunks)] {
         a->resetAhead();
         b->resetAhead();
+        if (reset_gen) g->resetAhead();
         for (plume::RenderCommandList* l : chunks) l->resetAhead();
         flag->store(0, std::memory_order_release);
       });
@@ -1588,14 +1633,33 @@ class Renderer {
       });
     }
     auto main_submit_end = std::chrono::steady_clock::now();
-    uint32_t image = 0;
+    bool shot = front && WantShot(frame.index);
+    // Frame generation (--gtav_native_frame_gen): an in-between frame is made only when the game's
+    // frame time is well above its own best recent time (it does not keep the display busy).
+    const auto gen_now = std::chrono::steady_clock::now();
+    const double gen_dt = gen_last_frame_.time_since_epoch().count()
+                              ? std::chrono::duration<double, std::milli>(gen_now - gen_last_frame_).count()
+                              : 0.0;
+    gen_last_frame_ = gen_now;
+    if (gen_dt > 0.0 && gen_dt < 200.0) {
+      gen_ema_ms_ = gen_ema_ms_ > 0.0 ? gen_ema_ms_ * 0.9 + gen_dt * 0.1 : gen_dt;
+      gen_min_ms_ = gen_min_ms_ > 0.0 ? std::min(gen_ema_ms_, gen_min_ms_ + 0.02) : gen_ema_ms_;
+    }
+    const bool gen_wanted = REXCVAR_GET(gtav_native_frame_gen) && front && !shot &&
+                            !(backend_ok_ && backend_.Dumping()) && gen_ema_ms_ > gen_min_ms_ * 1.6 &&
+                            gen_ema_ms_ > 10.0 && gen_ema_ms_ < 80.0;
+    const bool gen_hist_ok = gen_wanted && EnsureGenHistory(swapchain_->getWidth(), swapchain_->getHeight());
+    bool gen = gen_hist_ok && gen_prev_valid_;
+    uint32_t image = 0, gen_image = 0;
     list_ = present_lists_[slot][pair_[slot]].get();
     list_->begin();
-    bool acquired;
+    bool acquired, acquired_gen = false;
     {
       std::lock_guard lock(present_mutex_);
       acquired = swapchain_->acquireTexture(acquires_[slot].get(), &image);
+      if (acquired && gen) acquired_gen = swapchain_->acquireTexture(gen_acquires_[slot].get(), &gen_image);
     }
+    if (!acquired_gen) gen = false;
 #ifdef __ANDROID__
     if (!acquired) surface_lost_ = true;  // (VK_ERROR_SURFACE_LOST_KHR): SurfaceReady rebuilds it
 #endif
@@ -1622,7 +1686,6 @@ class Renderer {
     uint32_t w = swapchain_->getWidth(), h = swapchain_->getHeight();
     list_->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
     list_->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
-    bool shot = front && WantShot(frame.index);
     if (shot) {
       // Blit the front buffer (whatever its format) into an RGBA8 capture target, read it back
       // and write it as PPM once the fence passed.
@@ -1707,22 +1770,77 @@ class Renderer {
                                               backend_.PreparingTextures()))
         backend_.DrawMenu(list_, menu_data, kSwapchainFormat);
     }
-    list_->barriers(plume::RenderBarrierStage::NONE,
-                    plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
+    // Frame generation: keep this frame in the history texture (the other one holds the previous
+    // frame) for the next in-between blend.
+    const bool gen_store = gen_hist_ok && acquired;
+    if (gen_store) {
+      plume::RenderTexture* cur = gen_hist_[gen_cur_].get();
+      list_->barriers(plume::RenderBarrierStage::COPY,
+                      plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
+      backend_.TransitionTexture(list_, cur, plume::RenderTextureLayout::COPY_DEST);
+      list_->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(cur),
+                               plume::RenderTextureCopyLocation::Subresource(target));
+      list_->barriers(plume::RenderBarrierStage::NONE,
+                      plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
+    } else {
+      list_->barriers(plume::RenderBarrierStage::NONE,
+                      plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
+    }
+    const bool gen_did = gen;  // a second swap chain image was acquired for an in-between frame
     list_->end();
     if (backend_ok_) backend_.EndFrame(slot);
+    plume::RenderCommandList* gen_list = nullptr;
+    if (gen_did) {
+      gen_list = gen_lists_[slot][pair_[slot]].get();
+      gen_used_[slot][pair_[slot]] = true;
+      gen_list->begin();
+      plume::RenderTexture* cur = gen_hist_[gen_cur_].get();
+      plume::RenderTexture* prev = gen_hist_[gen_cur_ ^ 1].get();
+      backend_.TransitionTexture(gen_list, prev, plume::RenderTextureLayout::SHADER_READ);
+      backend_.TransitionTexture(gen_list, cur, plume::RenderTextureLayout::SHADER_READ);
+      plume::RenderTexture* gen_target = swapchain_->getTexture(gen_image);
+      gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                         plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
+      gen_list->setFramebuffer(framebuffers_[gen_image].get());
+      gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
+      gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
+      gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+      backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], kSwapchainFormat);
+      gen_list->barriers(plume::RenderBarrierStage::NONE,
+                         plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::PRESENT));
+      gen_list->end();
+    }
+    if (gen_store) {
+      gen_prev_valid_ = true;
+      gen_cur_ ^= 1;
+    }
     const plume::RenderCommandList* lists = list_;
     plume::RenderCommandSemaphore* wait = acquires_[slot].get();
     plume::RenderCommandSemaphore* signal = release_[image].get();
     plume::RenderCommandFence* fence = fences_[slot].get();
-    submitter_.Push([this, lists, wait, signal, fence, image] {
-      plume::RenderCommandSemaphore* w = wait;
-      plume::RenderCommandSemaphore* sg = signal;
-      const plume::RenderCommandList* l = lists;
-      queue_cmd_->executeCommandLists(&l, 1, &w, 1, &sg, 1, fence);
-      std::lock_guard lock(present_mutex_);
-      swapchain_->present(image, &sg, 1);
-    });
+    if (gen_list) {
+      plume::RenderCommandSemaphore* gen_wait = gen_acquires_[slot].get();
+      plume::RenderCommandSemaphore* gen_signal = release_[gen_image].get();
+      submitter_.Push([this, lists, gen_list, wait, gen_wait, signal, gen_signal, fence, image, gen_image] {
+        const plume::RenderCommandList* ls[2] = {lists, gen_list};
+        plume::RenderCommandSemaphore* ws[2] = {wait, gen_wait};
+        plume::RenderCommandSemaphore* sgs[2] = {signal, gen_signal};
+        queue_cmd_->executeCommandLists(ls, 2, ws, 2, sgs, 2, fence);
+        std::lock_guard lock(present_mutex_);
+        // The in-between frame goes on screen first, then the real one.
+        swapchain_->present(gen_image, &sgs[1], 1);
+        swapchain_->present(image, &sgs[0], 1);
+      });
+    } else {
+      submitter_.Push([this, lists, wait, signal, fence, image] {
+        plume::RenderCommandSemaphore* w = wait;
+        plume::RenderCommandSemaphore* sg = signal;
+        const plume::RenderCommandList* l = lists;
+        queue_cmd_->executeCommandLists(&l, 1, &w, 1, &sg, 1, fence);
+        std::lock_guard lock(present_mutex_);
+        swapchain_->present(image, &sg, 1);
+      });
+    }
     auto submit_end = std::chrono::steady_clock::now();
     auto present_end = submit_end;
     in_flight_[slot] = true;
@@ -2138,6 +2256,18 @@ class Renderer {
   std::unique_ptr<plume::RenderCommandList> lists_[Backend::kFramesInFlight][2];
   std::unique_ptr<DeferredCommandList> deferred_;  // --gtav_native_record_thread
   std::unique_ptr<plume::RenderCommandList> present_lists_[Backend::kFramesInFlight][2];  // window copy
+  // Frame generation (--gtav_native_frame_gen): in-between frames blended from the last two real
+  // frames. gen_hist_ ping-pong: gen_cur_ holds this frame, gen_cur_ ^ 1 the previous one.
+  std::unique_ptr<plume::RenderCommandList> gen_lists_[Backend::kFramesInFlight][2];
+  bool gen_used_[Backend::kFramesInFlight][2] = {};
+  std::unique_ptr<plume::RenderCommandSemaphore> gen_acquires_[Backend::kFramesInFlight];
+  std::unique_ptr<plume::RenderTexture> gen_hist_[2];
+  std::unique_ptr<plume::RenderTextureView> gen_hist_view_[2];
+  uint32_t gen_desc_[2] = {};
+  uint32_t gen_w_ = 0, gen_h_ = 0, gen_cur_ = 0;
+  bool gen_have_hist_ = false, gen_prev_valid_ = false;
+  std::chrono::steady_clock::time_point gen_last_frame_{};
+  double gen_ema_ms_ = 0, gen_min_ms_ = 0;
   // Record workers: the command lists of a frame's chunks after the first, per slot and pair like
   // lists_ (reset with them); chunk_used_ of them were recorded into.
   std::vector<std::unique_ptr<plume::RenderCommandList>> chunk_lists_[Backend::kFramesInFlight][2];

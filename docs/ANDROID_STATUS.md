@@ -862,3 +862,44 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   - City fps (20-30): the record thread itself is the limit (~35-54 ms a frame in the prologue log);
     not measured here on the city mission. A new phone log (`record ms`, `texture ms`, `hitch`,
     `hold over`, `frame ... lost draws`) tells how much of the city time is record vs GPU.
+
+- Start button crash (12-22 report: the on-screen Start button, which opens the game's pause menu,
+  closes the app): same cause as upstream issue #22. Small resolves are copied into guest memory
+  when the frame's fence passes, frames after the hardware would have written them. Right after a
+  pause the game has already freed the destination texture, so the texels landed on the heap's
+  free-list links and the next allocation crashed (write/read of guest 0 or 4). Ported upstream
+  commit 1d25cae: the Resolve call hashes the destination's base level (`GuestTextureRanges`
+  reports its footprint, tiled ones in whole 32x32 tiles), and the writeback is skipped when the
+  guest bytes changed since, unless an earlier writeback wrote them. Log line: `resolve writeback
+  to <addr> (<n> bytes) skipped: the game wrote there after the resolve`. The Start button itself
+  is unchanged. Not verified on the phone yet.
+
+- Frame generation (new, `gtav_native_frame_gen`, settings menu "Frame generation", off by
+  default): a frame interpolation that needs no motion vectors and no new shader or dependency.
+  - Two screen-sized history textures (swap chain format) hold the last two real frames; every
+    frame is copied into the current one. When the frame time (EMA) is more than 1.6x the best
+    recent frame time and between 10 and 80 ms (the game does not keep the display busy), a second
+    swap chain image is acquired and gets a 50/50 blend of the previous and the current frame:
+    `Backend::BlendFrames` draws both with the existing `PSResolve` shader (Mode 0, Scale 0.5) as
+    two additive passes after a black clear. The in-between image is presented first, then the
+    real frame. With VSync the two land on consecutive vblanks.
+  - Skipped on shot/dump frames and on the first frame after start or a resize (no previous
+    frame yet). Choosing frame generation over FSR3-style optical flow was deliberate: the game
+    has no motion vectors and the Mali driver compile times make a heavy post chain a poor fit;
+    a blend costs two full-screen draws of a 720p-sized image.
+  - Not verified on the phone: try it with VSync on ("Best image"), then compare fps and
+    smoothness against the same scene with it off.
+
+- More memory-leak search (12-22):
+  - `capture.cpp`: `g_queries` (per guest occlusion-query object address) kept an entry for every
+    address ever used; entries idle for 600 frames are dropped once the map is over 256 entries.
+  - `backend.cpp`: the new writeback hash map (`written_back_hashes`) is pruned for destinations
+    idle over 3600 frames when it passes 4096 entries.
+  - Checked, no unbounded growth: `fetch_input_sets` (erased with the replaced target),
+    `dead_fetch_sets`, `layouts` (erased with destroyed textures), `failed_pipelines` (one entry per distinct failed key,
+    bounded by pipeline keys), `bias_seen` (at most 12 entries), `rect_cache`/`snap_cache`
+    (evicted), dump buffers (cleared at the next dump), `g_fence_arenas`/`g_fence_copies`
+    (erased in ApplyFenceCopies), `g_buffers` (24), SPIR-V preload `modules_` and the `shaders`
+    map (bounded by the shader folder, ~3,600, but held for the run: GPU memory, not a leak),
+    `g_object_hash`/`g_object_ucode_hash`/`g_object_consts` (bounded by guest shader object
+    addresses; entries are overwritten when the heap reuses an address).

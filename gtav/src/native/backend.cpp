@@ -2290,6 +2290,19 @@ struct Backend::Impl {
   std::unique_ptr<RenderShader> blit_vs, blit_ps, rectlist_gs, depth_ps, resolve_ps, depth_pack_ps, diag_flat_ps, alpha_ps;
   std::unique_ptr<RenderPipeline> depth_pack_pipeline;
   std::unique_ptr<RenderPipeline> depth_copy_pipeline;
+  // Renderer-owned textures drawn by BlendFrames (frame generation).
+  uint32_t RegisterBlitTexture(RenderTexture* texture, RenderTextureView* view) {
+    uint32_t d = AllocDescriptor();
+    if (d < kFirstTextureDescriptor) return 0;
+    texture_set->setTexture(d, texture, RenderTextureLayout::SHADER_READ, view);
+    return d;
+  }
+  void ReleaseBlitTexture(uint32_t descriptor) {
+    if (descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(descriptor);
+  }
+  void TransitionTexture(RenderCommandList* list, RenderTexture* texture, RenderTextureLayout layout) {
+    Transition(list, texture, layout);
+  }
   std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> resolve_pipelines;  // by destination format
 
   RenderPipeline* ResolvePipeline(RenderFormat format) {
@@ -2308,6 +2321,45 @@ struct Backend::Impl {
   }
   std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> blit_pipelines;
   uint32_t blit_sampler = 0;
+
+  // Frame generation (renderer.cpp): 0.5 * a + 0.5 * b as two additive passes of PSResolve (Mode
+  // 0, Scale 0.5): the target is cleared to black first, then the first texture is added and the
+  // second added on top. One pipeline per destination format.
+  std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> frame_gen_pipelines;
+  bool BlendFrames(RenderCommandList* list, uint32_t a, uint32_t b, RenderFormat format) {
+    InvalidateDrawState();
+    auto& pipeline = frame_gen_pipelines[uint32_t(format)];
+    if (!pipeline) {
+      RenderGraphicsPipelineDesc desc;
+      desc.pipelineLayout = layout.get();
+      desc.vertexShader = blit_vs.get();
+      desc.pixelShader = resolve_ps.get();
+      desc.renderTargetCount = 1;
+      desc.renderTargetFormat[0] = format;
+      RenderBlendDesc add = RenderBlendDesc::Copy();
+      add.blendEnabled = true;
+      add.dstBlend = RenderBlend::ONE;
+      add.dstBlendAlpha = RenderBlend::ONE;
+      desc.renderTargetBlend[0] = add;
+      pipeline = device->createGraphicsPipeline(desc);
+      if (!pipeline) return false;
+    }
+    list->setGraphicsPipelineLayout(layout.get());
+    list->setPipeline(pipeline.get());
+    list->setGraphicsDescriptorSet(texture_set.get(), 0);
+    list->setGraphicsDescriptorSet(texture_set.get(), 1);
+    list->setGraphicsDescriptorSet(texture_set.get(), 2);
+    list->setGraphicsDescriptorSet(sampler_set.get(), 3);
+    int32_t push[6] = {int32_t(a), 0, 0, 0, 0, 0};
+    const float half = 0.5f;
+    std::memcpy(&push[4], &half, 4);
+    list->setGraphicsPushConstants(0, push, 0, sizeof(push));
+    list->drawInstanced(3, 1, 0, 0);
+    push[0] = int32_t(b);
+    list->setGraphicsPushConstants(0, push, 0, sizeof(push));
+    list->drawInstanced(3, 1, 0, 0);
+    return true;
+  }
 
   // Frame dump state.
   static constexpr uint32_t kDumpW = 640, kDumpH = 360;
@@ -6889,9 +6941,21 @@ struct Backend::Impl {
     uint32_t address;
     uint64_t offset, size;
     bool r8_tiled = false;
+    uint64_t dest_hash;  // ResolveCommand::dest_hash, of dest_size bytes
+    uint32_t dest_size;
   };
   std::vector<Writeback> writebacks;
   bool writeback_resolves = false;  // set from --gtav_native=on in Init
+  // Hash, size and last use of each destination as the last writeback left it: the guest bytes
+  // unchanged since the Resolve call, although an earlier writeback landed in between. Pruned when
+  // old (idle 3600 frames) so addresses of streamed textures do not stay for good.
+  struct WrittenBack {
+    uint64_t hash = 0;
+    uint32_t size = 0;
+    uint64_t frame = 0;
+  };
+  std::unordered_map<uint32_t, WrittenBack> written_back_hashes;
+  uint32_t writeback_skip_address = 0, writeback_skips_logged = 0, written_back_prune_tick = 0;
 
   // Occlusion queries (--gtav_native=on): one pool per frame in flight, read in FrameComplete.
   static constexpr uint32_t kMaxQueries = 1024;
@@ -6967,7 +7031,7 @@ struct Backend::Impl {
     }
   }
 
-  void QueueWriteback(RenderCommandList* list, ResolvedTexture& r, uint32_t address) {
+  void QueueWriteback(RenderCommandList* list, ResolvedTexture& r, uint32_t address, const ResolveCommand& rc) {
     if (!memory_pipeline || r.width * r.height > kWritebackMaxTexels) return;
     GuestLayout g;
     const bool map_r8 = REXCVAR_GET(gtav_native_map_r8_writeback) &&
@@ -7000,6 +7064,8 @@ struct Backend::Impl {
         for (size_t j = 0; j < writebacks.size(); j++)
           if (writebacks[j].offset == p.offset) {
             auto w = writebacks[j];
+            w.dest_hash = rc.dest_hash;
+            w.dest_size = rc.dest_size;
             writebacks.erase(writebacks.begin() + j);
             writebacks.push_back(w);
             break;
@@ -7014,7 +7080,15 @@ struct Backend::Impl {
       pending_writebacks.push_back({&r, address, offset, g});
     else
       WriteGuestLayout(list, r, g, writeback_buffer.get(), writeback_gpu + offset);
-    writebacks.push_back({address, offset, g.size, map_r8});
+    writebacks.push_back({address, offset, g.size, map_r8, rc.dest_hash, rc.dest_size});
+    // Tracked from now on, so that overlapping writebacks update it.
+    auto& wb = written_back_hashes[address];
+    if (!wb.size) wb.size = rc.dest_size;
+    wb.frame = frame;
+    if (written_back_hashes.size() > 4096 && (++written_back_prune_tick & 255) == 0) {
+      for (auto it = written_back_hashes.begin(); it != written_back_hashes.end();)
+        it = frame > it->second.frame + 3600 ? written_back_hashes.erase(it) : std::next(it);
+    }
   }
   struct PendingWriteback {
     ResolvedTexture* r;
@@ -7579,7 +7653,7 @@ struct Backend::Impl {
                               RenderTextureCopyLocation::Subresource(src->texture.get()), px, py, 0, &box);
     }
     if (!in_pass) Transition(list, dst.texture.get(), RenderTextureLayout::SHADER_READ);
-    if (writeback_resolves && !depth_resolve) QueueWriteback(list, dst, base);
+    if (writeback_resolves && !depth_resolve) QueueWriteback(list, dst, base, rc);
     if (dumping) {
       dump_log += fmt::format("resolve #{} target {} flags={:X} src={} -> {:08X} L{} F{} {}x{} rect={}:{},{}-{},{} point={}:{},{} "
                               "copy {},{}-{},{} at {},{} src {}x{}\n",
@@ -8088,6 +8162,25 @@ void Backend::FrameComplete(uint32_t slot) {
     const uint8_t* data = static_cast<const uint8_t*>(p.writeback_buffer->map());
     for (const auto& w : p.writebacks)
       if (uint8_t* guest = mem->TranslatePhysical(w.address)) {
+        // The hardware resolves before the game's next fence; this lands frames later. If the game
+        // wrote to the destination since the Resolve call, its bytes are newer: it freed the
+        // texture, and the texels overwrote the heap's free-list links in it (crash on pausing the
+        // prologue, issue #22, and the same crash on the Start button). Destinations too large to
+        // check are written as before.
+        auto& tracked = impl_->written_back_hashes;
+        auto& wb = tracked[w.address];
+        if (w.dest_size) {
+          const uint64_t now = XXH3_64bits(guest, w.dest_size);
+          if (now != w.dest_hash && (wb.size != w.dest_size || now != wb.hash)) {
+            if (w.address != impl_->writeback_skip_address && impl_->writeback_skips_logged++ < 20)
+              REXLOG_INFO("[native] resolve writeback to {:08X} ({} bytes) skipped: the game wrote there after the resolve",
+                          w.address, w.size);
+            impl_->writeback_skip_address = w.address;
+            continue;
+          }
+          wb.size = w.dest_size;
+          wb.frame = impl_->frame;
+        }
         if (w.r8_tiled) {
           static const auto offsets = [] {
             std::array<uint32_t, 128 * 128> result{};
@@ -8118,6 +8211,14 @@ void Backend::FrameComplete(uint32_t slot) {
         } else {
           std::memcpy(guest, data + w.offset, w.size);
         }
+        // Writebacks overlap (a larger resolve covers the start of the next one): every destination
+        // this one touched now holds our bytes, not the game's.
+        for (auto& [a, o] : tracked)
+          if (o.size && a < w.address + w.size && a + o.size > w.address)
+            if (uint8_t* p = mem->TranslatePhysical(a)) {
+              o.hash = XXH3_64bits(p, o.size);
+              o.frame = impl_->frame;
+            }
         write_watch::Touch(w.address, w.size);  // a physical-view write: no fault to see it
       }
     p.writeback_buffer->unmap();
@@ -8137,6 +8238,21 @@ void Backend::DrawCounter(RenderCommandList* list, uint32_t value, int32_t x, in
 
 void Backend::Blit(RenderCommandList* list, uint32_t descriptor, RenderFormat target_format) {
   impl_->BlitTo(list, descriptor, target_format);
+}
+
+uint32_t Backend::RegisterBlitTexture(RenderTexture* texture, RenderTextureView* view) {
+  return impl_->RegisterBlitTexture(texture, view);
+}
+
+void Backend::ReleaseBlitTexture(uint32_t descriptor) { impl_->ReleaseBlitTexture(descriptor); }
+
+void Backend::TransitionTexture(RenderCommandList* list, RenderTexture* texture, RenderTextureLayout layout) {
+  impl_->TransitionTexture(list, texture, layout);
+}
+
+bool Backend::BlendFrames(RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b,
+                          RenderFormat target_format) {
+  return impl_->BlendFrames(list, descriptor_a, descriptor_b, target_format);
 }
 
 void Backend::WriteDump() {

@@ -61,6 +61,7 @@ constexpr const char* kSettings[] = {
     "gtav_fps_limit",
     "gtav_vehicle_30fps",
     "gtav_native_vsync",
+    "gtav_native_frame_gen",
     "gtav_native_fps",
     "gtav_native_tile_penumbra_all",
     "gtav_native_async_pipelines",
@@ -327,6 +328,9 @@ void Build(uint32_t fps, double frame_ms) {
           "Driving and flying are tuned for the Xbox's 30 fps: above it steering and handling get too fast.\n"
           "On: vehicles run at 30 fps, on foot the limit above applies.");
     check("VSync", "gtav_native_vsync", "Wait for the display refresh: no tearing, fps capped at the refresh rate.");
+    check("Frame generation", "gtav_native_frame_gen",
+          "On: slower scenes also show an in-between frame (a 50/50 blend of the last two\n"
+          "frames) between two real frames, so movement looks smoother. Best with VSync on.");
     check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };
   auto accuracy = [&] {

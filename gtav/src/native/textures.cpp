@@ -358,7 +358,7 @@ uint64_t HashGuestTexture(const uint32_t words[6], bool sampled) {
   return hash_range(info.memory.mip_address, info.memory.mip_size, h);
 }
 
-bool GuestTextureRanges(const uint32_t words[6], uint32_t ranges[4]) {
+bool GuestTextureRanges(const uint32_t words[6], uint32_t ranges[4], uint32_t* base_footprint) {
   xenos::xe_gpu_texture_fetch_t fetch = {};
   fetch.dword_0 = words[0];
   fetch.dword_1 = words[1];
@@ -373,6 +373,7 @@ bool GuestTextureRanges(const uint32_t words[6], uint32_t ranges[4]) {
   if (!rex::graphics::TextureInfo::Prepare(fetch, &info)) return false;
   ranges[0] = info.memory.base_address, ranges[1] = info.memory.base_size;
   ranges[2] = info.memory.mip_address, ranges[3] = info.memory.mip_address ? info.memory.mip_size : 0;
+  if (base_footprint) *base_footprint = info.extent.all_blocks() * pre->bytes_per_block();
   return ranges[0] && ranges[1];
 }
 

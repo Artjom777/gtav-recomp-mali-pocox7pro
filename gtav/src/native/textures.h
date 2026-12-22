@@ -34,8 +34,10 @@ bool DecodeGuestTexture(const uint32_t words[6], DecodedTexture* out);
 uint64_t HashGuestTexture(const uint32_t words[6], bool sampled = false);
 
 // The guest physical byte ranges a texture reads: base level {address, size}, mips {address, size}
-// (size 0 without mips). False if the fetch constant is not a texture.
-bool GuestTextureRanges(const uint32_t words[6], uint32_t ranges[4]);
+// (size 0 without mips). False if the fetch constant is not a texture. `base_footprint`: the base
+// level's whole memory, tiled textures in whole 32x32 tiles (the visible size above stops at its
+// last row).
+bool GuestTextureRanges(const uint32_t words[6], uint32_t ranges[4], uint32_t* base_footprint = nullptr);
 
 // The guest physical base address of a texture fetch constant (0 if not a texture).
 uint32_t FetchBaseAddress(const uint32_t words[6]);

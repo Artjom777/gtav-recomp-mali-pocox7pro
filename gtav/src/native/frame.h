@@ -134,6 +134,12 @@ struct ResolveCommand {
   float clear_z = 0.0f;       // for D3DRESOLVE_CLEARDEPTHSTENCIL
   uint32_t dest_level = 0, dest_face = 0;  // mip level and cube face / array slice
   uint32_t dest_words[13] = {};  // dest texture object header + fetch constant (layout check)
+  // The destination's base level in guest memory at the Resolve call (when small enough to be
+  // written back: 128x128 at 8 bytes): a writeback must not land on memory the game wrote after it
+  // (Backend::FrameComplete).
+  static constexpr uint32_t kMaxCheckedSize = 128 << 10;
+  uint32_t dest_size = 0;
+  uint64_t dest_hash = 0;
 };
 
 // D3D occlusion query Issue(BEGIN / END). The native renderer counts the samples the draws between
