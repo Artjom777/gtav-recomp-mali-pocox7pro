@@ -804,3 +804,14 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   - Not verified on the phone (no access). Remaining known slow spots in the log: record
     ~35-54 ms a frame, pipeline compiles of 50-125 s while the GPU is loaded (394 pipelines in
     the session), 56 pixel shaders without SPIR-V in a typical frame.
+
+- Second look at the 12-22 POCO log (freeze and fps):
+  - The only multi-second pause without a slow record is 47 s at guest frame 3904
+    (02:34:25 -> 02:35:12): the app was in the background (surface lost, swap chain rebuilt
+    2712x1220, guest threads "long wait (>15s)" warnings). That is an Android pause, not a
+    renderer stall. The 1-2 s gaps at frames 1465 / 2723 / 616 during boot are guest loading
+    (record 1 ms, 6 draws).
+  - The rest of the long stalls are the shader waits fixed in 9331530. Frames with "resolves
+    100-250 ms" are new resolve variants/targets being created (one-off).
+  - Upload chunks: Android used 64 MB chunks (2 x 64 MB = 128 MB held); now 32 MB like iPhone
+    (a frame uploads at most ~7.6 MB in the log), the extra chunk is taken only when needed.

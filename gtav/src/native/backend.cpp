@@ -471,8 +471,10 @@ constexpr uint32_t kSamplerDescriptors = 1024;
 // kOverflow: where a resource goes when the heap is full even after evicting (never sampled on
 // purpose; it used to land on kNull2D, so every "no texture" slot showed the newest texture).
 constexpr uint32_t kNull2D = 0, kNull3D = 1, kNullCube = 2, kOverflow = 3, kFirstTextureDescriptor = 4;
-// Smaller chunks on the phone: three frames in flight each kept 64 MB chunks mostly empty.
-#if defined(__APPLE__) && TARGET_OS_IPHONE
+// Smaller chunks on the phone: the frames in flight each kept 64 MB chunks mostly empty (the
+// POCO log showed 2 x 64 MB while a frame uploads at most ~7 MB; an overflow just takes another
+// chunk for that frame).
+#if GTAV_MOBILE
 constexpr uint64_t kUploadChunk = 32ull << 20;
 #else
 constexpr uint64_t kUploadChunk = 64ull << 20;
