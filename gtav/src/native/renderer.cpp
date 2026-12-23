@@ -71,10 +71,9 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
                       "next 60 frames pass by pass and log the table (at most three a run; 0: never)");
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
 REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, true, "GTAV",
-                    "Native renderer: frame generation (on by default). In slower scenes the screen shows generated "
-                    "in-between frames (blends of the last two real frames) before each real frame, so the picture "
-                    "updates more often without lowering the render resolution or any graphics setting; best with "
-                    "VSync on");
+                    "Native renderer: frame generation (on by default). The screen shows generated in-between frames "
+                    "before each real frame at any frame rate, so the picture updates more often without lowering the "
+                    "render resolution or any graphics setting; best with VSync on");
 REXCVAR_DEFINE_INT32(gtav_native_frame_gen_multiplier, 2, "GTAV",
                      "Native renderer frame generation: pictures shown per real frame (2, 3 or 4; 2 is the default)");
 REXCVAR_DEFINE_INT32(gtav_native_frame_gen_preset, 2, "GTAV",
@@ -1758,16 +1757,9 @@ class Renderer {
     }
     auto main_submit_end = std::chrono::steady_clock::now();
     bool shot = front && WantShot(frame.index);
-    // Frame generation (--gtav_native_frame_gen, on by default): an in-between frame is made while
-    // the game is slower than 50 fps (frame time over 20 ms, at most 100 ms: loading hitches and
-    // pauses are not doubled), so the screen updates twice per real frame without touching the
-    // render resolution or any graphics setting.
-    const auto gen_now = std::chrono::steady_clock::now();
-    const double gen_dt = gen_last_frame_.time_since_epoch().count()
-                              ? std::chrono::duration<double, std::milli>(gen_now - gen_last_frame_).count()
-                              : 0.0;
-    gen_last_frame_ = gen_now;
-    if (gen_dt > 0.0 && gen_dt < 250.0) gen_ema_ms_ = gen_ema_ms_ > 0.0 ? gen_ema_ms_ * 0.9 + gen_dt * 0.1 : gen_dt;
+    // Frame generation (--gtav_native_frame_gen, on by default): in-between frames are made for
+    // every real frame at any frame rate (no frame-time gate), so the screen updates 2-4 times per
+    // real frame without touching the render resolution or any graphics setting.
     // Frame generation settings, like GameHub / BannerHub v6 "AI Frame Generation": preset
     // Eco/Flow/Bal/Boost/Clear/Max, x2/x3/x4 frames per real frame, flow strength 0.2-1.0. Clear and
     // Max are the "clear" model: their generated frames stay closer to the nearer real frame, so a
@@ -1777,7 +1769,7 @@ class Renderer {
     int gen_mult = std::min(std::max(REXCVAR_GET(gtav_native_frame_gen_multiplier), 2), 4);
     const bool gen_clear = gen_preset >= 4;
     const bool gen_wanted = REXCVAR_GET(gtav_native_frame_gen) && front && !shot &&
-                            !(backend_ok_ && backend_.Dumping()) && gen_ema_ms_ > 20.0 && gen_ema_ms_ < 100.0;
+                            !(backend_ok_ && backend_.Dumping());
     const bool gen_hist_ok = gen_wanted && EnsureGenHistory(swapchain_->getWidth(), swapchain_->getHeight());
     // A frame holds (1 + generated) swap chain images at once; leave 3 for presentation and frames in
     // flight (the Android limit: an app may hold images - minImageCount + 1 images).
@@ -1907,8 +1899,10 @@ class Renderer {
       list_->clearColor(0, plume::RenderColor(0.12f, 0.0f, 0.12f, 1.0f));
     }
     // Frames presented over the last second, drawn in the top-left corner (--gtav_native_fps).
+    // A real frame shows 1 + gen_count pictures, so the generated frames count too: the counter
+    // reports the shown frame rate (x2/x3/x4 of the real one), not just the real frames.
     auto now = std::chrono::steady_clock::now();
-    fps_frames_++;
+    fps_frames_ += uint32_t(1 + gen_count);
     double fps_elapsed = std::chrono::duration<double>(now - fps_since_).count();
     if (fps_elapsed >= 1.0) {
       fps_value_ = uint32_t(fps_frames_ / fps_elapsed + 0.5);
@@ -2477,8 +2471,6 @@ class Renderer {
   uint32_t gen_desc_[2] = {};
   uint32_t gen_w_ = 0, gen_h_ = 0, gen_cur_ = 0;
   bool gen_have_hist_ = false, gen_prev_valid_ = false;
-  std::chrono::steady_clock::time_point gen_last_frame_{};
-  double gen_ema_ms_ = 0;
 #ifdef GTAV_HAVE_ZEROFG
   // ZeroFG engine (Android): interpolator, its ring of frame contexts and the frame sequences.
   std::unique_ptr<zerofg::Interpolator> zfg_;

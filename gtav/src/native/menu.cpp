@@ -381,10 +381,10 @@ void Build(uint32_t fps, double frame_ms) {
           "On: vehicles run at 30 fps, on foot the limit above applies.");
     check("VSync", "gtav_native_vsync", "Wait for the display refresh: no tearing, fps capped at the refresh rate.");
     check("Frame generation", "gtav_native_frame_gen",
-          "On by default: in slower scenes generated in-between frames (blends of the last two real\n"
-          "frames) are shown between real frames, so the picture updates more often at the same render\n"
-          "resolution and graphics settings. Real fps and input lag do not change; turn it off if the\n"
-          "generated frames show a double image. Best with VSync on.");
+          "On by default: generated in-between frames are shown before every real frame, so the\n"
+          "picture updates 2-4 times per real frame at the same render resolution and graphics\n"
+          "settings. The fps counter shows the shown frames (generated frames included).\n"
+          "Turn it off if the generated frames show a double image. Best with VSync on.");
     {
       // Controls like GameHub / BannerHub v6 "AI Frame Generation": Eco/Flow/Bal/Boost are the
       // standard model, Clear/Max the "clear" model (generated frames kept closer to the nearer
@@ -412,8 +412,8 @@ void Build(uint32_t fps, double frame_ms) {
       }
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("x2: one generated frame per real frame, x3: two, x4: three.\n"
-                          "A fast display shows them all (at 30 fps a 120 Hz screen fits x4); the real\n"
-                          "frame rate does not change, and a slower display just presents fewer.");
+                          "A fast display shows them all; the fps counter reports all shown frames.\n"
+                          "Generated frames take extra GPU time, so x3/x4 cost more than x2.");
       float flow = float(std::atof(rex::cvar::GetFlagByName("gtav_native_frame_gen_flow").c_str()));
       if (ImGui::SliderFloat(wide("Flow strength", 220.0f), &flow, 0.2f, 1.0f, "%.2f")) {
         rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", flow));

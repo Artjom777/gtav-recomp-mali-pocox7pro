@@ -1031,7 +1031,9 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   - **What is implemented** (no motion vectors: a blend of the last two real frames, the only
     thing the guest renderer can feed without a motion-vector pass or a heavy shader on Mali):
     - `gtav_native_frame_gen` (default on, unchanged): generated frames are inserted before each
-      real frame while the smoothed frame time is 20-100 ms.
+      real frame at any frame rate (12-23: the 20-100 ms frame-time gate was removed; it limited
+      generation, and with frame generation on it showed fewer fps on the counter). The on-screen
+      and menu fps counters now count the generated frames too (shown frame rate = real x mult).
     - `gtav_native_frame_gen_multiplier` x2 / x3 / x4 (default x2): x2 shows 1 generated frame per
       real frame, x3 two, x4 three. Each generated frame is `(1-w) * previous + w * current` with
       `w = flow * k / multiplier` (order: previous -> current), drawn as two additive PSResolve
@@ -1054,9 +1056,9 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     - Log line on change: `[native] frame generation: xN preset P flow F (xM in use, K swap chain
       images)`. `gtav_settings.ini` version is now 4 (the new keys are written on the next save;
       old files keep their saved frame-gen toggle and get the new defaults).
-    - Real fps, render resolution, and graphics do not change; the generated frames cost extra
-      full-screen blend passes (2 draws per generated frame), so x3/x4 cost more GPU time than
-      x2. Not built, run or measured on the phone here (no phone tunnel).
+    - Render resolution and graphics do not change; the generated frames cost extra GPU time
+      (2 blend draws per generated frame), so x3/x4 cost more than x2. Not built, run or measured
+      on the phone here (no phone tunnel).
 - **Open-source motion frame generation: ZeroFG (12-23)**
   - GameHub/BannerHub v6's frame generation is GameSir Frame Gen (GSFG), closed source and not
     reusable. The open-source counterpart chosen is **ZeroFG** (https://github.com/ZeroFGLabs/ZeroFG,
