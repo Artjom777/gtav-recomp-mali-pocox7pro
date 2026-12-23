@@ -346,6 +346,21 @@ if(GTAV_NATIVE_VALIDATION)
 endif()
 target_link_libraries(gtav PRIVATE plume)
 
+# ZeroFG (Apache-2.0, https://github.com/ZeroFGLabs/ZeroFG): open-source optical-flow frame
+# generation for mobile Vulkan GPUs, the open counterpart of GameHub/BannerHub v6's closed GameSir
+# frame generation. thirdparty/ZeroFG is patched with zerofg-gtav.patch (flow quality preset
+# levels); without the directory the renderer keeps only the frame blend.
+if(ANDROID AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ZeroFG/CMakeLists.txt")
+    set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
+    set(ZEROFG_VULKAN_HEADERS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/plume/contrib/Vulkan-Headers/include" CACHE PATH "" FORCE)
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ZeroFG ${CMAKE_BINARY_DIR}/zerofg EXCLUDE_FROM_ALL)
+    set_target_properties(zerofg PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_options(zerofg PRIVATE -march=${GTAV_ARM64_MARCH} -fno-semantic-interposition)
+    target_link_libraries(gtav PRIVATE zerofg::zerofg)
+    target_compile_definitions(gtav PRIVATE GTAV_HAVE_ZEROFG=1)
+    message(STATUS "ZeroFG frame generation: ON (thirdparty/ZeroFG)")
+endif()
+
 # The texture decoder uses the SDK's Xenos texture helpers (TextureInfo, tiling), which live in
 # the xenos GPU plugin library.
 # On Windows the plugin DLL exports only its factory, so those sources are compiled in instead.

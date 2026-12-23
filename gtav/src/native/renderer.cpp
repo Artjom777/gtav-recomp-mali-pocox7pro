@@ -14,6 +14,10 @@
 #include "shader_compiler.h"
 
 #include <plume_render_interface.h>
+#ifdef GTAV_HAVE_ZEROFG
+#include <vulkan/vulkan.h>
+#include "zerofg/zerofg.h"
+#endif
 
 #ifdef _WIN32
 // rexruntime.dll links SDL statically and exports none of it, so on Windows the native window is a
@@ -79,6 +83,10 @@ REXCVAR_DEFINE_INT32(gtav_native_frame_gen_preset, 2, "GTAV",
 REXCVAR_DEFINE_DOUBLE(gtav_native_frame_gen_flow, 0.6, "GTAV",
                       "Native renderer frame generation flow strength (0.2 to 1.0): how far a generated frame moves "
                       "toward the next real frame (1.0: evenly spaced in-betweens; Bal default: 0.6)");
+REXCVAR_DEFINE_INT32(gtav_native_frame_gen_engine, 0, "GTAV",
+                     "Native renderer frame generation engine: 0 Auto (ZeroFG optical-flow interpolation when the "
+                     "GPU supports it, else the frame blend), 1 Blend (cross-fade of the last two real frames, "
+                     "lightest)");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 extern "C" long long gtav_ios_clear_metal_cache();  // ios_setup.mm; bytes removed
 #endif
@@ -1064,6 +1072,9 @@ class Renderer {
     gen_prev_valid_ = false;
     gen_cur_ = 0;
     gen_w_ = gen_h_ = 0;
+#ifdef GTAV_HAVE_ZEROFG
+    zfg_prev_seq_ = zfg_cur_seq_ = 0;
+#endif
   }
   bool EnsureGenHistory(uint32_t w, uint32_t h) {
     if (gen_have_hist_ && gen_w_ == w && gen_h_ == h) return gen_desc_[0] && gen_desc_[1];
@@ -1083,6 +1094,102 @@ class Renderer {
     REXLOG_INFO("[native] frame generation: history textures {}x{}", w, h);
     return true;
   }
+
+#ifdef GTAV_HAVE_ZEROFG
+  // ZeroFG (Apache-2.0, https://github.com/ZeroFGLabs/ZeroFG): open-source optical-flow frame
+  // generation for mobile Vulkan GPUs, the open counterpart of the closed GameSir frame generation
+  // in GameHub/BannerHub v6. It records compute work into our command lists; the images are the
+  // frame generation history textures and the acquired swap chain images (RGBA8). The preset's
+  // flow strength picks how fine the motion search is solved: half (1.0), quarter or eighth.
+  static uint32_t ZeroFGFurthest(double flow) {
+    if (flow < 0.35) return 3;  // eighth resolution flow (Eco, Flow): cheapest
+    if (flow < 0.70) return 2;  // quarter (Bal, Clear)
+    return 1;                   // half (Boost, Max): best flow, most GPU time
+  }
+
+  bool EnsureZeroFG(uint32_t w, uint32_t h, uint32_t finest) {
+    if (zfg_ && zfg_ok_ && zfg_w_ == w && zfg_h_ == h && zfg_finest_ == finest) return true;
+    if (zfg_failed_ && zfg_fail_w_ == w && zfg_fail_h_ == h && zfg_fail_finest_ == finest) return false;
+    zfg_.reset();
+    zfg_ok_ = false;
+    zfg_failed_ = false;
+    zfg_ctx_ = 0;
+    zfg_prev_seq_ = zfg_cur_seq_ = 0;
+    plume::RenderNativeVulkanInfo native{};
+    if (!device_->getNativeVulkanInfo(&native) || !native.device) {
+      REXLOG_INFO("[native] frame generation: ZeroFG unavailable (no native Vulkan handles), using the blend");
+      zfg_failed_ = true; zfg_fail_w_ = w; zfg_fail_h_ = h; zfg_fail_finest_ = finest;
+      return false;
+    }
+    zerofg::CreateInfo info{};
+    info.vulkan.instance = reinterpret_cast<VkInstance>(native.instance);
+    info.vulkan.physical_device = reinterpret_cast<VkPhysicalDevice>(native.physicalDevice);
+    info.vulkan.device = reinterpret_cast<VkDevice>(native.device);
+    info.vulkan.get_instance_proc_addr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(native.getInstanceProcAddr);
+    info.mode = zerofg::Mode::kReallyZero;
+    info.frame_context_count = 8;  // the ring below (x4 uses three of them per real frame)
+    info.flow_finest = finest;
+    info.capabilities.effective_api_version = native.apiVersion;
+    info.capabilities.synchronization2_enabled = native.synchronization2;
+    info.capabilities.shader_storage_image_extended_formats_enabled = native.shaderStorageImageExtendedFormats;
+    info.capabilities.subgroup_size = native.subgroupSize;
+    info.capabilities.subgroup_min_size = native.subgroupMinSize;
+    info.capabilities.subgroup_max_size = native.subgroupMaxSize;
+    info.capabilities.subgroup_supported_operations = VkSubgroupFeatureFlags(native.subgroupSupportedOperations);
+    info.capabilities.subgroup_supported_stages = VkShaderStageFlags(native.subgroupSupportedStages);
+    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;  // kSwapchainFormat on Android
+    zerofg::Status status = zerofg::Status::kUnsupported;
+    info.backend = zerofg::Backend::kAuto;
+    zfg_ = zerofg::Interpolator::Create(info, &status);
+    if (zfg_) {
+      status = zfg_->Resize(w, h, format, format);
+      if (status != zerofg::Status::kSuccess) zfg_.reset();
+    }
+    if (!zfg_ && status != zerofg::Status::kOutOfMemory) {
+      // The portable form uses no optional feature and produces the same result.
+      info.backend = zerofg::Backend::kCompat;
+      status = zerofg::Status::kUnsupported;
+      zfg_ = zerofg::Interpolator::Create(info, &status);
+      if (zfg_) {
+        status = zfg_->Resize(w, h, format, format);
+        if (status != zerofg::Status::kSuccess) zfg_.reset();
+      }
+    }
+    zfg_ok_ = zfg_ != nullptr;
+    zfg_w_ = w;
+    zfg_h_ = h;
+    zfg_finest_ = finest;
+    if (zfg_ok_) {
+      REXLOG_INFO("[native] frame generation: ZeroFG {}x{}, flow at 1/{} resolution", w, h, 1u << finest);
+    } else {
+      zfg_failed_ = true; zfg_fail_w_ = w; zfg_fail_h_ = h; zfg_fail_finest_ = finest;
+      REXLOG_INFO("[native] frame generation: ZeroFG could not start (status {}), using the blend", int(status));
+    }
+    return zfg_ok_;
+  }
+
+  // Wraps a Plume texture as a ZeroFG image. False when the texture has no native Vulkan handles.
+  bool ZeroFGImage(const plume::RenderTexture* texture, VkImageLayout layout, uint32_t w, uint32_t h,
+                   uint64_t sequence, zerofg::Image* out) {
+    uint64_t image = 0, view = 0;
+    uint32_t usage = 0;
+    if (!texture || !texture->getNativeVulkanImage(&image, &view, &usage) || !image || !view) return false;
+    *out = zerofg::Image{};
+    out->image = reinterpret_cast<VkImage>(image);
+    out->view = reinterpret_cast<VkImageView>(view);
+    out->layout = layout;
+    out->format = VK_FORMAT_R8G8B8A8_UNORM;
+    out->width = w;
+    out->height = h;
+    out->usage = VkImageUsageFlags(usage);
+    out->tiling = VK_IMAGE_TILING_OPTIMAL;
+    out->create_flags = 0;
+    out->view_type = VK_IMAGE_VIEW_TYPE_2D;
+    out->creation_facts_known = true;
+    out->sequence = sequence;
+    return true;
+  }
+#endif
 
   void CreateFramebuffers() {
     framebuffers_.clear();
@@ -1829,6 +1936,9 @@ class Renderer {
     // frame) for the next in-between blend.
     const bool gen_store = gen_hist_ok && acquired;
     if (gen_store) {
+#ifdef GTAV_HAVE_ZEROFG
+      zfg_cur_seq_ = zfg_prev_seq_ + 1;  // identity of this real frame for ZeroFG
+#endif
       plume::RenderTexture* cur = gen_hist_[gen_cur_].get();
       list_->barriers(plume::RenderBarrierStage::COPY,
                       plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
@@ -1842,6 +1952,12 @@ class Renderer {
                       plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
     }
     const int gen_did = gen_count;  // swap chain images acquired for generated frames
+#ifdef GTAV_HAVE_ZEROFG
+    // Auto engine: ZeroFG when it starts on this GPU, else the blend below.
+    bool zfg_use = false;
+    if (gen && REXCVAR_GET(gtav_native_frame_gen_engine) == 0)
+      zfg_use = EnsureZeroFG(w, h, ZeroFGFurthest(gen_flow));
+#endif
     list_->end();
     if (backend_ok_) backend_.EndFrame(slot);
     plume::RenderCommandList* gen_lists[3] = {};
@@ -1855,14 +1971,42 @@ class Renderer {
       backend_.TransitionTexture(gen_list, prev, plume::RenderTextureLayout::SHADER_READ);
       backend_.TransitionTexture(gen_list, cur, plume::RenderTextureLayout::SHADER_READ);
       plume::RenderTexture* gen_target = swapchain_->getTexture(gen_images[k]);
-      gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
-                         plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
-      gen_list->setFramebuffer(framebuffers_[gen_images[k]].get());
-      gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
-      gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
-      gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-      backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
-                           gen_weights[k], kSwapchainFormat);
+      bool gen_done = false;
+#ifdef GTAV_HAVE_ZEROFG
+      if (zfg_use) {
+        gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                           plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
+        zerofg::Image prev_img, cur_img, out_img;
+        zerofg::Status st = zerofg::Status::kInvalidArgument;
+        if (ZeroFGImage(prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, zfg_prev_seq_, &prev_img) &&
+            ZeroFGImage(cur, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, zfg_cur_seq_, &cur_img) &&
+            ZeroFGImage(gen_target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, w, h, 0, &out_img)) {
+          // The phases of one pair go one after another with their own contexts; ZeroFG writes
+          // the target in the declared layout (COLOR_ATTACHMENT), ready for the present barrier.
+          st = zfg_->Interpolate(reinterpret_cast<VkCommandBuffer>(gen_list->getNativeCommandBuffer()), zfg_ctx_,
+                                 prev_img, cur_img, float(k + 1) / float(gen_mult), out_img);
+          zfg_ctx_ = (zfg_ctx_ + 1) % 8;
+        }
+        if (st == zerofg::Status::kSuccess) {
+          gen_done = true;
+        } else {
+          // Stop starting ZeroFG for this configuration and draw the blend into the same list.
+          zfg_use = false;
+          zfg_failed_ = true; zfg_fail_w_ = zfg_w_; zfg_fail_h_ = zfg_h_; zfg_fail_finest_ = zfg_finest_;
+          REXLOG_INFO("[native] frame generation: ZeroFG failed (status {}), using the blend", int(st));
+        }
+      }
+#endif
+      if (!gen_done) {
+        gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
+                           plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
+        gen_list->setFramebuffer(framebuffers_[gen_images[k]].get());
+        gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
+        gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
+        gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
+                             gen_weights[k], kSwapchainFormat);
+      }
       gen_list->barriers(plume::RenderBarrierStage::NONE,
                          plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::PRESENT));
       gen_list->end();
@@ -1870,6 +2014,9 @@ class Renderer {
     if (gen_store) {
       gen_prev_valid_ = true;
       gen_cur_ ^= 1;
+#ifdef GTAV_HAVE_ZEROFG
+      zfg_prev_seq_ = zfg_cur_seq_;
+#endif
     }
     const plume::RenderCommandList* lists = list_;
     plume::RenderCommandSemaphore* wait = acquires_[slot].get();
@@ -2332,6 +2479,14 @@ class Renderer {
   bool gen_have_hist_ = false, gen_prev_valid_ = false;
   std::chrono::steady_clock::time_point gen_last_frame_{};
   double gen_ema_ms_ = 0;
+#ifdef GTAV_HAVE_ZEROFG
+  // ZeroFG engine (Android): interpolator, its ring of frame contexts and the frame sequences.
+  std::unique_ptr<zerofg::Interpolator> zfg_;
+  bool zfg_ok_ = false, zfg_failed_ = false;
+  uint32_t zfg_w_ = 0, zfg_h_ = 0, zfg_finest_ = 0, zfg_ctx_ = 0;
+  uint32_t zfg_fail_w_ = 0, zfg_fail_h_ = 0, zfg_fail_finest_ = 0;
+  uint64_t zfg_prev_seq_ = 0, zfg_cur_seq_ = 0;
+#endif
   // Record workers: the command lists of a frame's chunks after the first, per slot and pair like
   // lists_ (reset with them); chunk_used_ of them were recorded into.
   std::vector<std::unique_ptr<plume::RenderCommandList>> chunk_lists_[Backend::kFramesInFlight][2];

@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -65,6 +66,7 @@ constexpr const char* kSettings[] = {
     "gtav_native_frame_gen_multiplier",
     "gtav_native_frame_gen_preset",
     "gtav_native_frame_gen_flow",
+    "gtav_native_frame_gen_engine",
     "gtav_native_fps",
     "gtav_native_tile_penumbra_all",
     "gtav_native_async_pipelines",
@@ -91,14 +93,52 @@ std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 
 // Written into gtav_settings.ini; a file from an older version gets that version's corrections
 // once when it is loaded (LoadSettings). Version 4 adds the frame generation preset, multiplier
-// and flow strength (their cvar defaults already apply when an older file lacks them).
-constexpr int kSettingsVersion = 4;
+// and flow strength, version 5 the frame generation engine (their cvar defaults already apply when
+// an older file lacks them).
+constexpr int kSettingsVersion = 5;
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
   out << "# GTA V native renderer settings (Esc menu). name=value, applied over the command line.\n";
   out << "settings_version=" << kSettingsVersion << '\n';
   for (const char* name : kSettings) out << name << '=' << rex::cvar::GetFlagByName(name) << '\n';
+}
+
+// Frame generation profiles (like the custom profiles of GameHub/BannerHub v6): a named set of
+// multiplier, preset, flow strength and engine, kept in gtav_frame_gen_profiles.ini next to the
+// game, one line per profile: name|frames per real frame|preset|flow|engine (0 Auto, 1 Blend).
+struct FrameGenProfile {
+  std::string name;
+  int mult = 2, preset = 2, engine = 0;
+  double flow = 0.6;
+};
+std::filesystem::path ProfilesPath() { return ExeDir() / "gtav_frame_gen_profiles.ini"; }
+std::vector<FrameGenProfile> LoadProfiles() {
+  std::vector<FrameGenProfile> out;
+  std::ifstream in(ProfilesPath());
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::stringstream ss(line);
+    FrameGenProfile p;
+    std::string mult, preset, flow, engine;
+    if (!std::getline(ss, p.name, '|') || !std::getline(ss, mult, '|') || !std::getline(ss, preset, '|') ||
+        !std::getline(ss, flow, '|') || !std::getline(ss, engine, '|'))
+      continue;
+    if (p.name.empty()) continue;
+    p.mult = std::clamp(std::atoi(mult.c_str()), 2, 4);
+    p.preset = std::clamp(std::atoi(preset.c_str()), 0, 5);
+    p.flow = std::clamp(std::atof(flow.c_str()), 0.2, 1.0);
+    p.engine = std::atoi(engine.c_str()) == 1 ? 1 : 0;
+    out.push_back(p);
+  }
+  return out;
+}
+void SaveProfiles(const std::vector<FrameGenProfile>& profiles) {
+  std::ofstream out(ProfilesPath());
+  out << "# GTA V frame generation profiles: name|frames per real frame|preset|flow|engine (0 Auto, 1 Blend)\n";
+  for (const auto& p : profiles)
+    out << p.name << '|' << p.mult << '|' << p.preset << '|' << fmt::format("{:.2f}", p.flow) << '|' << p.engine << '\n';
 }
 
 bool GetBool(const char* name) { return rex::cvar::GetFlagByName(name) == "true"; }
@@ -382,6 +422,60 @@ void Build(uint32_t fps, double frame_ms) {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("How far a generated frame moves toward the next real frame:\n"
                           "lower = fainter double edges, higher = smoother motion (1.00 = even spacing).");
+      static const char* kEngines[] = {"Auto (ZeroFG)", "Blend"};
+      int engine = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_engine").c_str());
+      engine = engine == 1 ? 1 : 0;
+      if (ImGui::Combo(wide("Frame generation engine", 220.0f), &engine, kEngines, 2)) {
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_engine", engine == 0 ? "0" : "1");
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Auto: ZeroFG (open-source optical-flow frame generation for mobile Vulkan GPUs, the\n"
+                          "open counterpart of GameHub/BannerHub v6's GameSir frame generation) when the GPU\n"
+                          "supports Vulkan 1.3 with synchronization2; otherwise, or if ZeroFG cannot start,\n"
+                          "generated frames are blends of the last two real frames.\n"
+                          "Blend: always the blend (lightest). Takes effect immediately.");
+      // Custom profiles, like the profiles of GameHub/BannerHub v6's frame generation: a saved
+      // combination of frames per real frame, preset, flow strength and engine.
+      static std::vector<FrameGenProfile> profiles = LoadProfiles();
+      static int selected = 0;  // 0: current settings, 1..: saved profiles
+      if (selected > int(profiles.size())) selected = 0;
+      std::vector<const char*> names;
+      names.push_back("Current settings");
+      for (const auto& p : profiles) names.push_back(p.name.c_str());
+      if (ImGui::Combo(wide("Frame generation profile", 220.0f), &selected, names.data(), int(names.size())) &&
+          selected > 0) {
+        const FrameGenProfile& p = profiles[size_t(selected - 1)];
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_multiplier", std::to_string(p.mult));
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_preset", std::to_string(p.preset));
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", p.flow));
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_engine", std::to_string(p.engine));
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A saved set of frame generation settings: frames per real frame, preset, flow\n"
+                          "strength and engine. Choose one to apply it.");
+      if (ImGui::Button("Save as new profile", ImVec2(220.0f, 0.0f))) {
+        FrameGenProfile p;
+        p.mult = std::clamp(std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_multiplier").c_str()), 2, 4);
+        p.preset = std::clamp(std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_preset").c_str()), 0, 5);
+        p.flow = std::clamp(std::atof(rex::cvar::GetFlagByName("gtav_native_frame_gen_flow").c_str()), 0.2, 1.0);
+        p.engine = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_engine").c_str()) == 1 ? 1 : 0;
+        p.name = fmt::format("Profile {}", int(profiles.size()) + 1);
+        profiles.push_back(p);
+        SaveProfiles(profiles);
+        selected = int(profiles.size());
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Saves the settings above as a new profile (Profile 1, Profile 2, ...) in the\n"
+                          "profile list. Stored in gtav_frame_gen_profiles.ini next to the game.");
+      if (selected > 0 && ImGui::Button("Delete profile", ImVec2(220.0f, 0.0f))) {
+        profiles.erase(profiles.begin() + (selected - 1));
+        SaveProfiles(profiles);
+        selected = 0;
+        changed = true;
+      }
     }
     check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };

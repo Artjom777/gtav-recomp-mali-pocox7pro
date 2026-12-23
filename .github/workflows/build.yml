@@ -78,10 +78,13 @@ jobs:
           git clone https://github.com/hedge-dev/XenosRecomp.git thirdparty/XenosRecomp
           git -C thirdparty/XenosRecomp checkout 990d03b
           git -C thirdparty/XenosRecomp submodule update --init --recursive
+          git clone https://github.com/ZeroFGLabs/ZeroFG.git thirdparty/ZeroFG
+          git -C thirdparty/ZeroFG checkout 02d03749dab96ff78372a0c7b880b2d76f6f1901
           git -C rexglue-sdk apply "$PWD/rexglue-sdk-gtav-linux.patch"
           git -C rexglue-sdk/thirdparty/sdl3 apply "$PWD/sdl3-gtav.patch"
           git -C thirdparty/plume apply "$PWD/plume-gtav.patch"
           git -C thirdparty/XenosRecomp apply "$PWD/xenosrecomp-gtav.patch"
+          git -C thirdparty/ZeroFG apply "$PWD/zerofg-gtav.patch"
 
       - name: Build ReXGlue SDK for Android arm64
         env:

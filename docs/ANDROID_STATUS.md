@@ -1057,3 +1057,44 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     - Real fps, render resolution, and graphics do not change; the generated frames cost extra
       full-screen blend passes (2 draws per generated frame), so x3/x4 cost more GPU time than
       x2. Not built, run or measured on the phone here (no phone tunnel).
+- **Open-source motion frame generation: ZeroFG (12-23)**
+  - GameHub/BannerHub v6's frame generation is GameSir Frame Gen (GSFG), closed source and not
+    reusable. The open-source counterpart chosen is **ZeroFG** (https://github.com/ZeroFGLabs/ZeroFG,
+    pinned at `02d0374`, dual-licensed Apache-2.0 OR GPL-2.0-or-later, used here under Apache-2.0):
+    Vulkan compute optical flow + synthesis written for mobile GPUs, x2 / x3 / x4 phases
+    (0.5; 1/3, 2/3; 0.25, 0.5, 0.75), scene-cut detection, HUD hold. It only records into the host's
+    command buffers and is a static library, so no new `.so` in the APK.
+  - Needs Vulkan 1.3 with `synchronization2` and `shaderStorageImageExtendedFormats` enabled on the
+    device (Mali-G720 / PanVK offers them; if not, or if `Create`/`Resize` fail, the renderer keeps
+    the blend). Inputs/outputs are the existing RGBA8 history textures and swap chain images.
+  - `plume-gtav.patch`: the Vulkan instance asks for API 1.3 when the loader has it, the device
+    enables `VkPhysicalDeviceVulkan13Features::synchronization2` when the physical device supports
+    1.3, and the device records the real subgroup properties. New accessors:
+    `RenderDevice::getNativeVulkanInfo` (`RenderNativeVulkanInfo`: instance, physical device,
+    device, `vkGetInstanceProcAddr`, API version, sync2, extended storage formats, subgroup data),
+    `RenderTexture::getNativeVulkanImage` (VkImage, VkImageView, usage) and
+    `RenderCommandList::getNativeCommandBuffer`.
+  - `zerofg-gtav.patch` (in `thirdparty/ZeroFG`, cloned at the pinned commit in CI): new
+    `CreateInfo::flow_finest` (0 auto, 1 half, 2 quarter, 3 eighth resolution motion search); a
+    value 1-3 overrides ZeroFG's width-based choice in `DfContext::Resize`. The host maps the flow
+    strength to it: below 0.35 eighth (Eco, Flow), below 0.70 quarter (Bal, Clear), otherwise half
+    (Boost, Max), and recreates the interpolator when it changes.
+  - Renderer: new cvar `gtav_native_frame_gen_engine` (0 Auto: ZeroFG when it starts, else blend;
+    1 Blend: the old cross-fade). In Auto, the generated frames of a pair call
+    `Interpolator::Interpolate` with phases `(k+1)/multiplier`, contexts rotating 0..7, the history
+    textures in `SHADER_READ_ONLY` and the acquired swap chain image in `COLOR_ATTACHMENT_OPTIMAL`;
+    the existing present barrier follows. A failed `Interpolate` logs, stops ZeroFG for that
+    size/preset and draws the blend in the same list. History drop/resize resets the sequences.
+  - Menu: combo "Frame generation engine"; profiles like BannerHub: combo "Frame generation profile"
+    (Current settings + saved), button "Save as new profile" (automatic name `Profile N` from the
+    current multiplier/preset/flow/engine), button "Delete profile". Stored in
+    `gtav_frame_gen_profiles.ini` next to the game (`name|multiplier|preset|flow|engine`).
+    `gtav_settings.ini` version is now 5 (adds the engine key). `kSettingsVersion` migration is
+    untouched otherwise.
+  - Build: `gtav/CMakeLists.txt` adds `thirdparty/ZeroFG` on Android when present, links
+    `zerofg::zerofg`, defines `GTAV_HAVE_ZEROFG=1`, forces the shipped prebuilt SPIR-V; CI clones
+    ZeroFG at the pinned commit and applies `zerofg-gtav.patch`.
+  - Checked here: `thirdparty/ZeroFG` builds with the patch (host CMake, g++ 13, prebuilt shaders);
+    renderer/menu pass `g++ -fsyntax-only` with `GTAV_HAVE_ZEROFG=1` (host stubs and `__ANDROID__`);
+    patches apply to clean clones. Not checked: on-device run on the POCO X7 Pro (no phone tunnel),
+    the APK build itself, ZeroFG's real fps cost and image quality on Mali-G720/PanVK.
