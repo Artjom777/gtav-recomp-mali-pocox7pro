@@ -1103,12 +1103,13 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 
 ## Phone menu cleanup, button layout, startup/window fixes (12-23)
 
-- Frame generation settings moved from a collapsible header into the right column under the
-  language selector (compact one-line rows: Preset, Frames, Flow, Engine, Profile; Save/Delete on
-  one row), so they use the free space without making the menu longer. The collapsible "Frame
-  generation" header is gone; "Advanced" stays.
-- The phone focus outline (ImGuiCol_NavCursor) is transparent and the controller hint inside
-  "Advanced" is removed: tapping the expand arrow no longer shows a box or hint.
+- Frame generation settings stay in a collapsible section before "Advanced", with compact
+  one-line rows on phones (Preset, Frames, Flow, Engine, Profile; Save/Delete on one row).
+- The hint and red outline on the expand arrow were Dear ImGui's ID-conflict error tooltip: the
+  "Frame generation" checkbox and the collapsible header had the same label and therefore the
+  same ID. The header now uses `Frame generation###frame_gen_section`, so the IDs differ; the
+  error tooltip and the red conflict box no longer appear. The phone focus outline
+  (ImGuiCol_NavCursor) is also transparent and the controller hint inside "Advanced" is removed.
 - On-screen gamepad layout can be customized: "Move buttons" in the phone menu closes it and
   opens a drag editor (the Menu button becomes "Done", hint at the top); positions are saved in
   `gtav_touch_layout.ini` (`label x y`, fractions of the screen width/height) and "Reset layout"

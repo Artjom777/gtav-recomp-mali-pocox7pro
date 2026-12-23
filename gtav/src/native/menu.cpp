@@ -640,7 +640,6 @@ void Build(uint32_t fps, double frame_ms) {
     }
   }
   language();
-  frame_gen();
   {
     // Button layout editor: drag the on-screen gamepad buttons to new places, then tap Done.
     const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
@@ -657,6 +656,9 @@ void Build(uint32_t fps, double frame_ms) {
   bug_report();
   ImGui::Columns(1);
   ImGui::Separator();
+  // ###frame_gen_section: a unique ID; the "Frame generation" checkbox above has the same text,
+  // and two widgets with one ID make Dear ImGui show its red ID-conflict error tooltip.
+  if (ImGui::CollapsingHeader("Frame generation###frame_gen_section")) frame_gen();
   if (ImGui::CollapsingHeader("Advanced")) {
     accuracy();
     textures();
