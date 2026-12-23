@@ -1168,3 +1168,50 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 - Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` (host and `__ANDROID__` with
   `GTAV_MENU_PHONE=1 GTAV_HAVE_ZEROFG=1`). Not checked: APK build and on-device behavior (no
   phone, no log from the POCO); the cause is inferred from the code.
+
+## POCO log 12-23: pipeline compile storm behind the crates and the street freeze; low fps at 1.5
+
+- Log: `gtav.log` from the POCO X7 Pro (7 launches, 09:32-10:44 UTC, render scale 1.5, frame
+  generation x2, record workers 2). `GPU profile: POCO X7 Pro (decode_bc=true)`.
+- Low fps: guest fps 14-16 in the prologue room in every launch of the log (records 5-13 ms
+  textures, 5-10 ms bind+draw, ~25-50 ms a frame in total), the same as the 12-22 log. It is what
+  render scale 1.5 (1920x1080 targets, 2.25x the pixels of 1.0) costs on this GPU: the journal's
+  60 fps figure for "Best image" was measured at 1.0, which was the default until 12-23. Not
+  changed here (the lowering of the default was undone on request on 12-23); ZeroFG x2 at
+  2712x1220 is on in all these runs.
+- Crates and street (one cause): the Mali driver compiles the game's heavy shaders for 45-175 s
+  per pipeline. In the log 12 pipelines of `vs F91D351E627C1AD2` (6 pixel-shader variants),
+  `vs AB1ACEE1927A84CF` (4), `vs 71ECE2492D8C1040` (2) took 45-175 s each (12 "slow pipeline
+  compile" lines, sum ~1340 s). `PipelineCompiler` had 3 workers, all pinned to the 4 little
+  cores: 3 x 444 s = the whole time from 10:36:45 to 10:44:09 was spent on just those 12
+  compiles. The prologue crates' pipelines (`vs 5692E0BD630EB12D` / `vs 9C9DEFD10446A4C6` /
+  `vs E61445CDF76C1E56` with rt0 180) were enqueued at frames 1528-3049 and were still "first
+  missing draw" of every frame until frame 8452 (~7 minutes): they sat in the FIFO queue behind
+  the slow ones although the other 38 pipelines of that span compiled in under 2 s each (avg 0.3
+  s). 6,575 frames were shown with missing draws (2,568 lost-draw frames in the room alone).
+  - Not the shader translation: at the same time 4 `gtav-shader` workers translated 800 new
+    shaders at ~50 per 20-25 s (10:36:40 -> 10:43:38), and the waits on shaders were 0 ms in the
+    lost-draw lines.
+  - Not the warm-up: at 10:34:18 the saved list was for scale 1.000 and was dropped (see the
+    entry above); this run rebuilt it: 560 new pipelines, 277 in the pipeline map at frame 8850.
+- Leaving the prologue (street): frames 8464-8466 asked for 87 + 104 + 6 new pipelines at once
+  (new render targets 5F1/5A0/000 grew to 2561 rows; draws per frame 620 -> 1736, 91 -> 93
+  targets, 197 -> 205 resolves). 1,866-1,899 draws per frame were skipped ("pipelines compiling",
+  498 ps without SPIR-V in the frame summary) while the queue had 72 entries at 10:44:09 and the
+  log ends at frame 8998, 20 s later, with the screen still missing them. 1500 shaders had been
+  translated by then; 72 pipelines were still queued when the app closed.
+- Changes (`backend.cpp`):
+  - `PipelineCompiler`: on Android one worker per background (little) core instead of 3
+    (`std::clamp(hardware_concurrency() / 2, 3, 6)`, 4 on the POCO), still pinned to the little
+    cores at nice 0. With a free worker a fast pipeline no longer waits behind the 45-175 s ones
+    (the crates compile in seconds while the heavy ones grind on).
+  - `PipelineWarmer::Note` is called only after the compile succeeded (it was called at creation,
+    before the async compile): the 72 pipelines that were still queued when the app closed were
+    written to `pipelines.bin`, and the next start's warm-up would have compiled pipelines the
+    driver had never compiled (the slow ones again, on the boot). The stale records already on
+    the phone stay until their run is older than `warm_keep_runs`.
+- Checked here: `g++ -fsyntax-only -std=c++23 -DGTAV_MENU_PHONE=1 -DGTAV_HAVE_ZEROFG=1` for
+  `backend.cpp` (host; the `__ANDROID__` worker line checked as a snippet, the SDK headers do not
+  compile with host g++). Not checked: APK build, on-device behaviour. Next log to look at:
+  `pipeline compiles` / `slow pipeline compile` and whether the crate frames (vs 5692E0BD...)
+  stop being lost while the heavy compiles run.

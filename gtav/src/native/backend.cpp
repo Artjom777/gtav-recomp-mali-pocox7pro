@@ -1152,6 +1152,15 @@ class PipelineCompiler {
       // Metal compiler service: more compiles in flight drain the backlog after an install faster.
 #if defined(__APPLE__) && TARGET_OS_IPHONE
       constexpr int kWorkers = 6;
+#elif defined(__ANDROID__)
+      // One worker per background (little) core. The 12-23 POCO log showed a few heavy pipelines
+      // compiling for 45-175 s each (the same vertex shaders, e.g. vs F91D351E627C1AD2, again for
+      // every pixel shader); with three workers they kept every worker busy for 7 minutes and
+      // every fast pipeline queued behind them waited that long too (the prologue crates were
+      // missing from frame 3049 to 8452, the street transition piled up 1900 skipped draws). With
+      // a worker per little core a free slot is left for the fast pipelines while the heavy ones
+      // compile (the workers are still off the game's fast cores, nice 0 over the translators).
+      const int kWorkers = std::clamp(int(std::thread::hardware_concurrency()) / 2, 3, 6);
 #else
       constexpr int kWorkers = 3;
 #endif
@@ -4617,6 +4626,12 @@ struct Backend::Impl {
     // Warm-up records: only pipelines whose shaders are the SPIR-V files of their hashes. Not while
     // the pixel shader is still being translated: the draw then goes out depth-only under the same
     // key, and a record of that (ps 0) made every later run draw those surfaces unlit (grey world).
+    // The saved warm-up record is written only after the compile succeeds (below): a pipeline whose
+    // compile had not finished when the app closed (the 45-175 s ones in the 12-23 POCO log, 72 were
+    // still queued) was recorded too, and the next start then spent its time warming up pipelines
+    // the driver had never compiled, on the same cores the boot needs.
+    bool warm_record = false;
+    std::vector<uint8_t> warm_bytes;
     if (vs && ps != diag_flat_ps.get() && !TileOverride(ps_hash) && (ps || !ps_hash)) {
       PipelineBytesWriter w;
       uint8_t has_gs = desc.geometryShader != nullptr;
@@ -4629,7 +4644,8 @@ struct Backend::Impl {
         if (warmed) return (pipelines[key] = {std::move(warmed), frame}).pipeline.get();
         if (busy) return nullptr;
       }
-      pipeline_warmer.Note(key, vs_hash, ps ? ps_hash : 0, w.out);
+      warm_record = true;
+      warm_bytes = std::move(w.out);
     }
     stat_pipelines_created++;
     if (REXCVAR_GET(gtav_native_async_pipelines) && !dumping) {
@@ -4649,9 +4665,13 @@ struct Backend::Impl {
       if (!WaitForJob(*job)) return nullptr;
       auto result = std::move(job->result);
       pending_pipelines.erase(key);
-      return FinishPipeline(key, std::move(result));
+      RenderPipeline* done = FinishPipeline(key, std::move(result));
+      if (done && warm_record) pipeline_warmer.Note(key, vs_hash, ps ? ps_hash : 0, warm_bytes);
+      return done;
     }
-    return FinishPipeline(key, device->createGraphicsPipeline(desc));
+    RenderPipeline* done = FinishPipeline(key, device->createGraphicsPipeline(desc));
+    if (done && warm_record) pipeline_warmer.Note(key, vs_hash, ps ? ps_hash : 0, warm_bytes);
+    return done;
   }
 
   // A compile that failed (iPhone: the Metal compiler service dropped its connection under memory
