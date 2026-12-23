@@ -10,6 +10,7 @@
 # the phone from their own discs (SetupActivity).
 # PANVK=0 skips the POCO X7 custom driver (Mesa PanVK + private Vulkan loader) and packs only the
 # system-driver build. By default both libraries are fetched/built and bundled in the APK.
+# The universal APK is built with PANVK=0 and GTAV_UNIVERSAL=ON (generic GPU profile, system driver).
 set -e
 source ~/android-tools/env.sh
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -37,8 +38,13 @@ if [ "${PANVK:-1}" != 0 ]; then
   "$ROOT/tools/android/build_panvk_loader.sh" "${PANVK_JOBS:-4}"
 fi
 
-javac --release 17 -nowarn -classpath "$JAR" -d classes \
-  $(find "$SDL_JAVA" "$APP/java" -name '*.java') 2>&1 | grep -v "^Note:" || true
+# A Java compile error must stop the build: the old `| grep ... || true` let javac fail and still
+# packed an APK without GameActivity.class, which then closed at launch.
+if ! javac --release 17 -nowarn -classpath "$JAR" -d classes \
+    $(find "$SDL_JAVA" "$APP/java" -name '*.java'); then
+  echo "build_apk: javac failed" >&2
+  exit 1
+fi
 "$BT/d8" --release --min-api 30 --lib "$JAR" --output stage $(find classes -name '*.class')
 
 MANIFEST=$APP/AndroidManifest.xml

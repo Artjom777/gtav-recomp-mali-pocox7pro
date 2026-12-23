@@ -1127,3 +1127,14 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 - Checked here: `g++ -fsyntax-only` for `menu.cpp` and `touch_controls.cpp` (host and `__ANDROID__`
   with `GTAV_HAVE_ZEROFG=1`), manifest XML parse. Not checked: APK build, Java compile (no Android
   SDK), and on-device behavior (no phone).
+
+## App did not open after 12-23 menu change; universal APK (12-23)
+
+- GameActivity.java used `Window` without `import android.view.Window;`, so javac failed.
+  build_apk.sh ignored javac's exit status (`| grep ... || true`) and still packed an APK without
+  GameActivity.class. The APK then closed at launch. Import added; build_apk.sh now exits when
+  javac fails.
+- New `universal` APK variant in the build matrix: `PANVK=0` (no PanVK loader/driver libraries,
+  phone's system Vulkan driver is used) and `-DGTAV_UNIVERSAL=ON` (gpu_profile.cpp returns the
+  generic profile for every phone model/chip; GTAV_GPU_PROFILE still overrides). Built for the
+  ARMv8.2-A baseline; artifact `gtav-recomp-release-universal`.

@@ -102,6 +102,12 @@ const Profile& SelectFor(const Inputs& in) {
   };
   if (const Profile* p = by_id(override_id)) return *p;
 
+#if defined(GTAV_UNIVERSAL)
+  // Universal APK: system Vulkan driver and one generic profile on every phone (no per-chip
+  // detection or tuning). GTAV_GPU_PROFILE / GTAV_GPU_DRIVER overrides above and below still work.
+  return kGeneric;
+#endif
+
   const bool poco_x7_pro_model =
       Contains(model, "poco x7 pro") || Contains(model, "poco x7pro") || Contains(model, "2412dpc0");
   const bool poco_x7_model = !poco_x7_pro_model &&

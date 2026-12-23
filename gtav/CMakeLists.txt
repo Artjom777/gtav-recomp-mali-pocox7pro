@@ -20,6 +20,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # which the player's installer generates from their own discs and builds with the bundled clang
 # (fs/gtav_pch.h). The exe then needs no generated sources at all.
 option(GTAV_GAME_DLL "Build gtav_fast.exe against a separately built gtav_game.dll" OFF)
+# GTAV_UNIVERSAL: universal Android APK. System Vulkan driver only (no PanVK libraries packed) and
+# the generic GPU profile for every phone model and chip (no per-chip profile).
+option(GTAV_UNIVERSAL "Universal APK: system Vulkan driver, generic GPU profile for all phones" OFF)
 
 # iOS: the SDK installs runtime libraries only; the codegen tool is the Mac's (it only runs when
 # the generated code is out of date, which a phone build never regenerates).
@@ -231,6 +234,9 @@ elseif(ANDROID)
         endif()
     endforeach()
     target_link_options(gtav PRIVATE -Wl,-Bsymbolic-functions)
+    if(GTAV_UNIVERSAL)
+        target_compile_definitions(gtav PRIVATE GTAV_UNIVERSAL=1)
+    endif()
 elseif(WIN32 AND NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     # Windows: the SDK already uses the default code model; only the CPU level is added.
     option(GTAV_X86_64_V3 "Build the game code for x86-64-v3 CPUs (MOVBE, BMI2, AVX2)" ON)

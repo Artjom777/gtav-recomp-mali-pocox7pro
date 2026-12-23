@@ -22,11 +22,22 @@ jobs:
           - name: pocox7pro-pocox7
             march: armv8.2-a+lse+rcpc+dotprod
             sdk_suffix: ""
+            universal: "OFF"
+            panvk: "1"
           # Separate POCO X7 Pro build: ARMv9.2-A only (Dimensity 8400-Ultra, Cortex-A725).
           # Do not install it on the POCO X7 (Cortex-A78/A55 cannot run ARMv9 instructions).
           - name: pocox7pro-armv9
             march: armv9.2-a
             sdk_suffix: "-v9"
+            universal: "OFF"
+            panvk: "1"
+          # Universal build: system Vulkan driver only (no PanVK driver libraries), generic GPU
+          # profile for every phone model and chip, ARMv8.2-A baseline.
+          - name: universal
+            march: armv8.2-a+lse+rcpc+dotprod
+            sdk_suffix: ""
+            universal: "ON"
+            panvk: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -132,6 +143,7 @@ jobs:
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release \
             -DGTAV_GAME_DLL=ON \
+            -DGTAV_UNIVERSAL="${{ matrix.universal }}" \
             -DGTAV_ARM64_MARCH="${{ matrix.march }}" \
             -DCMAKE_FIND_ROOT_PATH="$SDK_INSTALL" \
             -Drexglue_DIR="$SDK_INSTALL/lib/cmake/rexglue" \
@@ -140,6 +152,7 @@ jobs:
           cmake --build build/android-dll -j2
 
       - name: Fetch PanVK custom driver and build its Vulkan loader
+        if: matrix.panvk == '1'
         run: |
           source "$HOME/android-tools/env.sh"
           tools/android/fetch_panvk.sh
@@ -151,7 +164,7 @@ jobs:
           source "$HOME/android-tools/env.sh"
           export SDK_PREFIX="$PWD/rexglue-sdk/out/install/android-arm64${{ matrix.sdk_suffix }}"
           export APK_NAME="gtav-recomp-release-${{ matrix.name }}"
-          RELEASE=1 PANVK_JOBS=2 tools/android/build_apk.sh
+          RELEASE=1 PANVK=${{ matrix.panvk }} PANVK_JOBS=2 tools/android/build_apk.sh
           APK="build/android/apk/${APK_NAME}.apk"
           ls -lh build/android/apk
           unzip -l "$APK" | grep -E 'lib/(arm64-v8a/)?(libmain|libgtav_fast|libgtav_setup|librexruntime|librexgpu-xenos|libc\+\+_shared|libvulkan_panvk_loader|libvulkan_panfrost|libclang_exe|liblld_exe|libdxc_exe|libdxcompiler|libxenosrecomp_exe|librexglue_exe)\.so$'
