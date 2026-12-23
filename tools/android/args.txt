@@ -12,3 +12,5 @@
 --window_presenter=false
 # Phones have ~7 GB shared with the GPU: keep the texture cache smaller than desktop's 1 GB.
 --gtav_native_texture_budget_mb=384
+--audio_device_frames=256
+--audio_release_pacing=true

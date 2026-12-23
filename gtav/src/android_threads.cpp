@@ -233,7 +233,10 @@ void PlaceThreads(int main, int n, const Roles& r) {
     // cores) so a short wake-up is not spent in a queue behind the slow cluster.
     const int cores = job ? r.job_cores : audio ? 3 : 0;
     Placed& p = g_placed[tid];
-    if (p.nice != nice && setpriority(PRIO_PROCESS, id_t(tid), nice) == 0) p.nice = nice;
+    if (p.nice != nice) {
+      if (setpriority(PRIO_PROCESS, id_t(tid), nice) == 0) p.nice = nice;
+      else if (audio) REXLOG_WARN("[android] audio thread {} nice {} refused (errno {})", tid, nice, errno);
+    }
     if (p.cores != cores && SetAffinity(tid, cores ? n / 2 : 0, cores == 2 ? n - 2 : n - 1)) p.cores = cores;
   }
   closedir(dir);

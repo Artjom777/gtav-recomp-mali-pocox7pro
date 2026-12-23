@@ -184,6 +184,7 @@ public class GameActivity extends SDLActivity {
         "--gpu_skip_rendering=true", "--gpu_skip_rendering_lag_ms=4", "--vsync=false",
         "--gtav_native_vsync=true", "--vulkan_log_debug_messages=false", "--window_presenter=false",
         "--gtav_native_texture_budget_mb=384",
+        "--audio_device_frames=256", "--audio_release_pacing=true",
     };
 
     @Override

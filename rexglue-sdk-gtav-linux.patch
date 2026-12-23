@@ -822,6 +822,8 @@ index 20a2cd8..2689059 100644
 +#include <windows.h>
 +// WASAPI shared mode ignores the period hint and takes two guest frames per 10 ms callback.
 +#define REX_AUDIO_PACING_DEFAULT true
++#elif defined(__ANDROID__)
++#define REX_AUDIO_PACING_DEFAULT true
 +#else
 +#define REX_AUDIO_PACING_DEFAULT false
 +#endif
