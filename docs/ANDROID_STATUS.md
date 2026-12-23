@@ -1291,3 +1291,20 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 - Checked here: `g++ -fsyntax-only -std=c++23` for `sdl_audio_driver.cpp` and `audio_system.cpp`
   (host and `-D__ANDROID__`); the patch applies to a clean `f5337cd` checkout. Not checked: APK build,
   phone. Next log: `audio: ... silence (guest late), max N queued` (expect `max 32`).
+
+## 12-23: city record time: large textures hashed ahead on the hash workers
+
+- Log `61072c5` (15:49-15:58, city like the Lamar race, x2, scale 1.5): `textures per frame: 300-600
+  lookups, 243-258 sampled (2-4 ms), 346 full hashes of 28-32 MB (1.9-4.3 ms)`, spikes to 7 ms
+  sampled and 17-19 ms full hashes. The workers only hashed textures up to 64 KB (`prehash_next`
+  push in the full-hash path); every large texture was sampled on the render thread every frame and
+  fully hashed on it when the sampled bytes changed or every 4 frames. Record in the city: 40-80 ms
+  a frame, `bind+draw` and `streams` the rest.
+- `backend.cpp`: every cached texture the frame uses is now listed for the hash pool (large ones
+  too, `CachedTexture::listed_frame` once a frame); the large-texture sampled check takes the
+  workers' sampled hash when it is ready (new counter `textures per frame: ... N of them hashed
+  ahead`) and falls back to the render thread when not. The full check (every 4 frames, or when the
+  sampled bytes changed) still reads the current bytes on the render thread. No change to graphics,
+  scale, frame generation, defaults or sound.
+- Checked here: `g++ -fsyntax-only -std=c++23 -DGTAV_MENU_PHONE=1 -DGTAV_HAVE_ZEROFG=1` for
+  `backend.cpp` (host, rc=0). Not checked: APK, phone, real fps.

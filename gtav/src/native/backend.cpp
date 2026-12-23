@@ -1990,6 +1990,7 @@ struct CachedTexture {
   // Hashed ahead on the hash pool at the start of the frame (PreHash): valid for pre_frame.
   uint64_t pre_frame = ~0ull, pre_index = 0, pre_sampled = 0;
   uint32_t pre_words[6] = {};
+  uint64_t listed_frame = ~0ull;  // last frame the texture was listed for hashing ahead (PreHash)
   bool failed = false;
   bool all_zero = false;  // decoded texels all zero (guest data not streamed in yet?)
 };
@@ -4053,6 +4054,13 @@ struct Backend::Impl {
     t.used_frame = frame;
     tprof.lookups++;
     if (t.failed) return dim == 2 ? kNull3D : kNull2D;
+    // Hash this texture ahead of the next frame on the hash workers: the large ones too (the render
+    // thread would read 20-30 MB of guest memory a frame in the city for their sampled checks).
+    if (prehash_on && t.texture && t.listed_frame != frame) {
+      t.listed_frame = frame;
+      prehash_next.push_back({key, nullptr, 0, {}});
+      std::memcpy(prehash_next.back().words, words, 24);
+    }
     // Guest memory changes under a cached texture, and the emulator's write watches see every
     // change: the CPU rewrites some textures in place (vehicle damage maps, 128x128 32_FLOAT), and
     // streaming recycles same-size slots, so another texture arrives at the same address with the
@@ -4078,15 +4086,26 @@ struct Backend::Impl {
       t.checked_frame = frame;
       return t.descriptor;
     }
+    const PreHashItem* pre = nullptr;  // the hash workers' result for this texture, when ready
     if (t.texture && t.bytes > kSmallTexture &&
         frame - t.checked_frame < uint64_t(std::max(1, REXCVAR_GET(gtav_native_texture_recheck_frames))) &&
         !REXCVAR_GET(gtav_native_exact_cache)) {
       ScopedMs st{tprof.sampled_ms, prof.on ? 8.0 : 0.0};
       tprof.sampled++;
-      if (HashGuestTexture(words, true) == t.sampled_hash) {
+      if (prehash_on && t.pre_frame == frame && !std::memcmp(t.pre_words, words, sizeof(t.pre_words)))
+        pre = PreHashed(t.pre_index);
+      uint64_t sampled;
+      if (pre) {
+        tprof.ahead++;
+        sampled = pre->sampled;  // (the sampled hash of the bytes near the start of the frame)
+      } else {
+        sampled = HashGuestTexture(words, true);
+      }
+      if (sampled == t.sampled_hash) {
         t.sample_frame = frame;
         return t.descriptor;
       }
+      // The sampled bytes changed: the full check below reads the current bytes, not the ahead ones.
     }
     // Recheck: hash the raw guest bytes and only decode when they changed.
     if (watching) {  // before reading: a write from now on is seen
@@ -4100,10 +4119,11 @@ struct Backend::Impl {
       ScopedMs ft{tprof.full_ms, prof.on ? 8.0 : 0.0};
       tprof.full++;
       tprof.full_bytes += t.bytes;
-      const PreHashItem* pre = nullptr;
-      if (prehash_on && t.pre_frame == frame && !std::memcmp(t.pre_words, words, sizeof(t.pre_words)))
+      // (Large textures are not taken from the hash pool here: their full check reads the current bytes.)
+      if (!pre && prehash_on && t.bytes <= kSmallTexture && t.pre_frame == frame &&
+          !std::memcmp(t.pre_words, words, sizeof(t.pre_words)))
         pre = PreHashed(t.pre_index);
-      else
+      else if (!pre && t.bytes <= kSmallTexture)
         prehash_misses += prehash_on;
       if (pre) {
         raw = pre->raw;
@@ -4113,7 +4133,8 @@ struct Backend::Impl {
         t.pre_sampled = HashGuestTexture(words, true);
       }
     }
-    if (prehash_on && t.bytes <= kSmallTexture) {
+    if (prehash_on && t.bytes <= kSmallTexture && t.listed_frame != frame) {
+      t.listed_frame = frame;
       prehash_next.push_back({key, nullptr, 0, {}});
       std::memcpy(prehash_next.back().words, words, 24);
     }
@@ -4783,7 +4804,7 @@ struct Backend::Impl {
   DrawProfile prof, prof_sum;
   uint64_t conv_bytes[4] = {}, conv_draws[4] = {};  // vertices converted: rect lists, inline, snapshots, rebuilt buffers
   struct TextureProfile {
-    uint64_t lookups = 0, cached_blocks = 0, resolved = 0, sampled = 0, full = 0, full_bytes = 0, watched = 0;
+    uint64_t lookups = 0, cached_blocks = 0, resolved = 0, sampled = 0, ahead = 0, full = 0, full_bytes = 0, watched = 0;
     double full_ms = 0, sampled_ms = 0, descriptor_ms = 0, sampler_ms = 0, current_ms = 0, resolved_ms = 0;
   } tprof;
   // Draw state already in the command list: binding the same layout, descriptor sets, pipeline,
@@ -8111,8 +8132,8 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
       s.stat_fetch_resolves = 0;
       auto& t = s.tprof;
       REXLOG_INFO("[native]   textures per frame: {:.0f} lookups, {:.0f} draws reused the previous block, {:.0f} sampled "
-                  "({:.2f} ms), {:.0f} full hashes of {:.1f} MB ({:.2f} ms)",
-                  t.lookups / n, t.cached_blocks / n, t.sampled / n, t.sampled_ms / n, t.full / n,
+                  "({:.2f} ms, {:.0f} of them hashed ahead), {:.0f} full hashes of {:.1f} MB ({:.2f} ms)",
+                  t.lookups / n, t.cached_blocks / n, t.sampled / n, t.sampled_ms / n, t.ahead / n, t.full / n,
                   t.full_bytes / n / 1048576.0, t.full_ms / n);
       REXLOG_INFO("[native]   texture ms per frame: slots {:.2f}, {:.0f} slots from the memo, {:.0f} blocks from the memo; "
                   "{:.0f} pipeline binds",
