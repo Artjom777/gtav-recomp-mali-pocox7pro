@@ -1215,3 +1215,39 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   compile with host g++). Not checked: APK build, on-device behaviour. Next log to look at:
   `pipeline compiles` / `slow pipeline compile` and whether the crate frames (vs 5692E0BD...)
   stop being lost while the heavy compiles run.
+
+## Report 12-23 (after 88d2d66): still not stable; fps lower since the bug-fix builds
+
+- User report: the new build is still not stable and fps fell compared with the build before the
+  bug fixes ("buggy but fps stable"). `88d2d66` did not help on the phone: one extra worker did
+  not free a slot, because 12 heavy jobs (45-175 s each) still stood in front of the crate and
+  street pipelines in the FIFO queue and kept all 4 workers busy (with 3 workers the log shows
+  the same: 3 chains of heavy compiles from 10:36:45 to 10:44:09, nothing else compiled).
+- What changed since the stable-fps build: 12-22 18:30 Android defaults (render scale 1.5 =
+  2.25x the pixels, "Max performance": uncapped/vsync off/4 ms lag/two record threads) and
+  12-23 frame generation on by default (ZeroFG x2 at 2712x1220). The log's own numbers: real
+  frame rate in the prologue room 14-16 fps at 1.5 with x2 frame gen; the journal's measured
+  60 fps "Best image" run was render scale 1.0, vsync + 60 fps limit, 0 record threads, no frame
+  generation. (At 10:32 with scale 1.0 + x4/x2 frame gen the guest still managed only ~16-21
+  frames/s, so frame generation is a large part of the cost: each generated picture is a full
+  display-size pass on a GPU-bound phone.)
+- Changes:
+  - Defaults back to the measured 60 fps setup on Android: `gtav_native_render_scale` 1.0,
+    `gtav_native_record_workers` 0, `gtav_native_frame_gen` off on Android (on elsewhere).
+    1.5 and frame generation stay in the phone menu; nothing is removed. `gtav_settings.ini`
+    version 6 migration: a saved file from before gets render scale 1.0, frame generation off
+    and `ApplyPreset(true)` ("Best image": vsync on, 60 fps limit, 0 record threads, 6 ms GPU
+    lag) once, logged as "settings from before version 6"; the version 3 migration that set
+    1.5/"Max performance" is gone.
+  - `PipelineCompiler` (the crate/street stalls): two lanes. Worker 0 takes the oldest job
+    (slow lane); the other workers take the newest job that is not slow. A job is slow if its
+    vertex or pixel shader already took >= 2 s in this run, or if the same vs/ps has a compile
+    running for >= 1.5 s now (a sibling of a heavy one). Heavy pipelines then grind one at a
+    time in the slow lane while the frame's fresh pipelines (crates, street) compile at once on
+    the other 3 workers; FIFO order no longer lets 12 heavy jobs block everything.
+- Checked here: `g++ -fsyntax-only -std=c++23 -DGTAV_MENU_PHONE=1 -DGTAV_HAVE_ZEROFG=1` for
+  `backend.cpp`, `renderer.cpp` and `menu.cpp` (host, with the /tmp stubs) and `menu.cpp` with
+  `-D__ANDROID__` (the `__ANDROID__` `backend.cpp` check still fails in host g++ on the SDK's
+  `rex/chrono` header, not on this change). Not checked: APK build, on-device behaviour. Next
+  log: guest/render fps, `settings from before version 6`, `slow pipeline compile` and whether
+  the crate frames stop being lost.

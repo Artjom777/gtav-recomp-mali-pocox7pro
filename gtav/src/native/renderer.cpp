@@ -70,8 +70,17 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
                       "Diagnostic: when the GPU frame averages over this (ms, over a 300-frame report), time the "
                       "next 60 frames pass by pass and log the table (at most three a run; 0: never)");
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
-REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, true, "GTAV",
-                    "Native renderer: frame generation (on by default). The screen shows generated in-between frames "
+#if defined(__ANDROID__)
+// Android default off (12-23): every generated picture is an extra full display-size pass
+// (2712x1220 on the POCO; ZeroFG flow + synthesis or the blend), and on a GPU-bound phone it
+// costs real frames: the 12-23 log with x2 on showed 14-16 real frames in the prologue while the
+// measured 60 fps run had frame generation off. Still on in the menu.
+#define GTAV_FRAME_GEN_DEFAULT false
+#else
+#define GTAV_FRAME_GEN_DEFAULT true
+#endif
+REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, GTAV_FRAME_GEN_DEFAULT, "GTAV",
+                    "Native renderer: frame generation. The screen shows generated in-between frames "
                     "before each real frame at any frame rate, so the picture updates more often without lowering the "
                     "render resolution or any graphics setting; best with VSync on");
 REXCVAR_DEFINE_INT32(gtav_native_frame_gen_multiplier, 2, "GTAV",

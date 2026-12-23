@@ -131,13 +131,10 @@ REXCVAR_DEFINE_BOOL(gtav_native_slot_memo, true, "GTAV",
                     "Native renderer: reuse texture-slot descriptors within a frame (slot and fetch-block memos)");
 REXCVAR_DEFINE_BOOL(gtav_native_const_reuse, true, "GTAV",
                     "Native renderer: reuse the previous draw's shared constant block and skip unchanged push constants");
-#if defined(__ANDROID__)
-// Android default (12-22, asked: "max performance" by default): the phone's "Max performance"
-// preset records each frame's draws on two extra threads. Live; the menu and the presets change it.
-#define GTAV_RECORD_WORKERS_DEFAULT 2
-#else
+// Record workers are off by default everywhere (12-23: the 12-22 Android default of 2 was part
+// of the "Max performance" defaults and was never measured on the POCO; "Best image", which held
+// 60 fps there, has 0). Live; the menu and the presets change it.
 #define GTAV_RECORD_WORKERS_DEFAULT 0
-#endif
 REXCVAR_DEFINE_INT32(gtav_native_record_workers, GTAV_RECORD_WORKERS_DEFAULT, "GTAV",
                      "Native renderer: threads that finish the frame's draws (constants, vertex data, binds, the "
                      "Vulkan calls) behind the render thread, which only prepares them (targets, textures, "
@@ -285,14 +282,10 @@ REXCVAR_DEFINE_BOOL(gtav_native_point_float32, GTAV_POINT_FLOAT32_DEFAULT, "GTAV
 // Full standard resolution (1.0 = the Xbox's 1280x720 targets) on every platform, phones included:
 // the phone must show the standard picture, not a reduced one. Phones can lower it in the menu
 // (Resolution / anti-aliasing: 0.75 = 960x540, the old Android default) when they need the GPU time.
-#if defined(__ANDROID__)
-// Android default (12-22, asked): the highest resolution choice the phone menu has ("Best
-// (1920x1080)", render scale 1.5), drawn above 1280x720 and scaled down to the screen. The menu
-// can still pick a lower one; nothing else about the picture changes.
-#define GTAV_RENDER_SCALE_DEFAULT 1.5
-#else
+// Android default back to 1.0 (12-23): the 12-22 default of 1.5 (1920x1080) draws 2.25x the
+// pixels and was one of the changes behind the low fps on the POCO; the measured 60 fps "Best
+// image" run was at 1.0. 1.5 stays in the menu ("Best (1920x1080)").
 #define GTAV_RENDER_SCALE_DEFAULT 1.0
-#endif
 REXCVAR_DEFINE_DOUBLE(gtav_native_render_scale, GTAV_RENDER_SCALE_DEFAULT, "GTAV",
                       "Native renderer: render the full-width (1280) targets at this fraction of their size "
                       "(0.5-2: above 1 renders at a higher resolution than the Xbox 720p; read at start)");
@@ -1165,7 +1158,7 @@ class PipelineCompiler {
       constexpr int kWorkers = 3;
 #endif
       for (int i = 0; i < kWorkers; i++)
-        std::thread([this, device] {
+        std::thread([this, device, i] {
 #if defined(__APPLE__)
           // Same class as the guest threads (the SDK runs them USER_INTERACTIVE): a lower one
           // starved behind them on the phone's two performance cores.
@@ -1176,26 +1169,75 @@ class PipelineCompiler {
           NameThread("gtav-pipecomp");
           PinBackgroundThread(0);  // the draws wait on these compiles: not below the shader translators
 #endif
-          Worker(device);
+          Worker(device, i == 0);  // worker 0 is the slow lane (oldest first), the rest newest first
         }).detach();
     }
     outstanding.fetch_add(1, std::memory_order_acq_rel);
     queue_.push_back(std::move(job));
-    cv_.notify_one();
+    cv_.notify_all();
   }
 
   // Jobs queued or compiling (the iPhone's pipeline warm-up waits while there are any).
   std::atomic<int> outstanding{0};
 
  private:
-  void Worker(RenderDevice* device) {
+  // Slow pipelines (12-23 POCO log): the Mali driver compiled pipelines of one vertex shader
+  // (vs F91D351E627C1AD2 and two more) for 45-175 s each, again for every pixel shader. The
+  // queue was FIFO with a worker per little core, so 12 of them kept every worker busy for 7
+  // minutes and the fast pipelines behind them (the prologue crates, the street) waited all that
+  // time. Now one lane (worker 0) takes jobs oldest first, whatever they are; the other workers
+  // take the newest job that is not slow: not a shader hash that already took >= 2 s, and not
+  // the same vs/ps as a compile that has been running for >= 1.5 s now (a sibling of a heavy
+  // one). The slow lane grinds the heavy ones one at a time and never takes all the workers.
+  struct Running {
+    int count = 0;
+    std::chrono::steady_clock::time_point start;
+  };
+  bool IsSlowLocked(const PipelineJob& j, std::chrono::steady_clock::time_point now) const {
+    if (slow_vs_.count(j.vs) || (j.ps && slow_ps_.count(j.ps))) return true;
+    auto busy = [&](const std::unordered_map<uint64_t, Running>& m, uint64_t h) {
+      if (!h) return false;
+      auto it = m.find(h);
+      return it != m.end() && now - it->second.start >= std::chrono::milliseconds(1500);
+    };
+    return busy(running_vs_, j.vs) || busy(running_ps_, j.ps);
+  }
+  void StartedLocked(const PipelineJob& j, std::chrono::steady_clock::time_point now) {
+    auto& v = running_vs_[j.vs];
+    if (v.count++ == 0) v.start = now;
+    if (j.ps) {
+      auto& p = running_ps_[j.ps];
+      if (p.count++ == 0) p.start = now;
+    }
+  }
+  void FinishedLocked(const PipelineJob& j) {
+    if (auto it = running_vs_.find(j.vs); it != running_vs_.end() && --it->second.count == 0) running_vs_.erase(it);
+    if (j.ps)
+      if (auto it = running_ps_.find(j.ps); it != running_ps_.end() && --it->second.count == 0) running_ps_.erase(it);
+  }
+
+  void Worker(RenderDevice* device, bool slow_lane) {
     for (;;) {
       std::shared_ptr<PipelineJob> job;
       {
         std::unique_lock lock(mutex_);
-        cv_.wait(lock, [this] { return !queue_.empty(); });
-        job = std::move(queue_.front());
-        queue_.pop_front();
+        if (slow_lane) {
+          cv_.wait(lock, [this] { return !queue_.empty(); });
+          job = std::move(queue_.front());
+          queue_.pop_front();
+        } else {
+          auto pick = [this](std::chrono::steady_clock::time_point now) {
+            return std::find_if(queue_.rbegin(), queue_.rend(),
+                                [&](const auto& j) { return !IsSlowLocked(*j, now); });
+          };
+          cv_.wait(lock, [this, &pick] {
+            return !queue_.empty() && pick(std::chrono::steady_clock::now()) != queue_.rend();
+          });
+          auto it = pick(std::chrono::steady_clock::now());
+          job = std::move(*it);
+          queue_.erase(std::next(it).base());
+        }
+        StartedLocked(*job, std::chrono::steady_clock::now());
       }
       auto t0 = std::chrono::steady_clock::now();
       job->result = device->createGraphicsPipeline(job->desc);
@@ -1208,6 +1250,11 @@ class PipelineCompiler {
         REXLOG_INFO("[native] slow pipeline compile: {:.0f} ms (vs {:016X} ps {:016X})", ms, job->vs, job->ps);
       {
         std::lock_guard lock(mutex_);
+        FinishedLocked(*job);
+        if (ms >= 2000) {
+          slow_vs_.insert(job->vs);
+          if (job->ps) slow_ps_.insert(job->ps);
+        }
         stat_ms_ += ms;
         stat_max_ms_ = std::max(stat_max_ms_, ms);
         if (++stat_n_ % 50 == 0) {
@@ -1216,8 +1263,11 @@ class PipelineCompiler {
           stat_ms_ = stat_max_ms_ = 0;
         }
       }
+      cv_.notify_all();  // a job held for a slow sibling, or the slow lane, can go now
     }
   }
+  std::unordered_set<uint64_t> slow_vs_, slow_ps_;
+  std::unordered_map<uint64_t, Running> running_vs_, running_ps_;
   uint64_t stat_n_ = 0;
   double stat_ms_ = 0, stat_max_ms_ = 0;
   std::mutex mutex_;

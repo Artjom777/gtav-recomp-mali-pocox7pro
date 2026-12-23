@@ -95,8 +95,9 @@ std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 // Written into gtav_settings.ini; a file from an older version gets that version's corrections
 // once when it is loaded (LoadSettings). Version 4 adds the frame generation preset, multiplier
 // and flow strength, version 5 the frame generation engine (their cvar defaults already apply when
-// an older file lacks them).
-constexpr int kSettingsVersion = 5;
+// an older file lacks them), version 6 restores the measured 60 fps Android defaults (render
+// scale 1.0, "Best image", frame generation off).
+constexpr int kSettingsVersion = 6;
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
@@ -191,9 +192,10 @@ void ApplyPreset(bool best) {
 #if GTAV_MENU_PHONE
   // Phones: "Best image" holds 60 fps with vsync (the standard picture at full native resolution:
   // 1280x720 targets, per-pixel sun shadows, reflections every frame); "Max performance" runs
-  // uncapped without vsync, with low GPU latency and two record threads, and is the Android
-  // default since 12-22 (cvar defaults in backend.cpp + the version 3 migration in LoadSettings).
-  // Neither preset lowers any graphics setting or the resolution.
+  // uncapped without vsync, with low GPU latency and two record threads (the Android default of
+  // 12-22; since 12-23 the defaults and the version 6 migration in LoadSettings are back to
+  // "Best image" at render scale 1.0, measured 60 fps on the POCO). Neither preset lowers any
+  // graphics setting or the resolution.
   rex::cvar::SetFlagByName("gtav_fps_limit", best ? "60" : "0");
   SetBool("gtav_native_vsync", best);
   // "Max performance" also records each frame's draws on two extra threads (big cores): on the
@@ -812,15 +814,18 @@ void LoadSettings() {
     }
 #endif
 #if defined(__ANDROID__)
-    // Version 3 (12-22, asked): the Android defaults are now the highest resolution in the menu
-    // ("Best (1920x1080)", render scale 1.5), low GPU latency (4 ms) and the "Max performance"
-    // preset, with no graphics setting or the resolution lowered (per-pixel sun shadows and
-    // reflections stay on). A saved file from before gets these once; every item can still be
-    // changed in the menu afterwards.
-    if (version >= 1 && version < 3) {
-      rex::cvar::SetFlagByName("gtav_native_render_scale", "1.5");
-      ApplyPreset(false);
-      REXLOG_INFO("[native] settings from before version 3: 1920x1080, low GPU latency, Max performance preset");
+    // Version 6 (12-23, user: fps fell on the POCO with the bug-fix builds): the Android defaults
+    // had been changed on 12-22 (version 3: render scale 1.5 = 2.25x the pixels, "Max performance"
+    // = uncapped, vsync off, 4 ms GPU lag, two record threads) and frame generation was on by
+    // default (12-23). That ran at 14-16 real frames in the prologue; the measured 60 fps "Best
+    // image" run was at render scale 1.0 with vsync, 60 fps limit, no record threads and frame
+    // generation off. A saved file from before gets these once (1.5 and frame generation stay in
+    // the menu); per-pixel sun shadows and reflections stay on either way.
+    if (version >= 1 && version < 6) {
+      rex::cvar::SetFlagByName("gtav_native_render_scale", "1.0");
+      rex::cvar::SetFlagByName("gtav_native_frame_gen", "false");
+      ApplyPreset(true);
+      REXLOG_INFO("[native] settings from before version 6: render scale 1.0, Best image preset, frame generation off");
     }
 #endif
     if (version < kSettingsVersion) {
