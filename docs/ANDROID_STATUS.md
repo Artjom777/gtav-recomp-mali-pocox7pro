@@ -1251,3 +1251,25 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   `rex/chrono` header, not on this change). Not checked: APK build, on-device behaviour. Next
   log: guest/render fps, `settings from before version 6`, `slow pipeline compile` and whether
   the crate frames stop being lost.
+
+## Correction 12-23: the conditions stay; version 6 defaults undone (version 7)
+
+- `8059711` broke the agreed conditions: it changed the Android defaults to render scale 1.0,
+  frame generation off and "Best image" (it had also come from a guess that the 12-22 default
+  change was the fps cause). User: "условия нарушать запрещено". Undone here: Android defaults
+  are render scale 1.5 (1920x1080), `gtav_native_record_workers` 2, frame generation on by
+  default (ZeroFG x2, no gate), "Max performance" preset; the menu items stay as they were.
+  `gtav_settings.ini` version 7 migration: a file from before gets render scale 1.5, frame
+  generation on and `ApplyPreset(false)` once ("settings from before version 7"); the version 6
+  migration block is replaced by it.
+- The `PipelineCompiler` slow lane / newest-first change stays: it does not touch graphics or
+  the defaults.
+- Earlier broken builds (for the record): 12-23 04:03-04:17 APKs did not open (GameActivity.java
+  missed `import android.view.Window`; build_apk.sh ignored the javac error), fixed in `4dd43da`
+  at 04:44; the CI failed for `b83fe04` (invalid hunk header in the SDK patch), fixed in
+  `7af7ed6` at 08:09. Both were launch/build failures; none of them changed rendering code or
+  the graphics defaults. The 09:32-10:44 log is from `7af7ed6`.
+- Holds in the 12-23 log are short (the "hold over" lines: 1-8 frames, 25-356 ms at scene
+  changes), not a continuous low-fps cause.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp`, `renderer.cpp` (host) and
+  `menu.cpp` (`-D__ANDROID__`). Not checked: APK, phone.
