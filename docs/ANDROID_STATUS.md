@@ -1015,6 +1015,19 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     engine itself cannot be reused here; the feature was built into this renderer with the same
     controls and defaults (see the BannerHub reports `AI_FRAME_GENERATION_REPORT.md` and
     `VK_NV_OPTICAL_FLOW_ON_ADRENO.md`).
+  - **Correction (12-23, user report: frame generation does not work in stock GameHub on the
+    POCO X7 Pro but does work in BannerHub v6)**: that is the GameHub version, not the phone.
+    GameHub 6.0.6 (2026-06-05) "fixes frame interpolation issues on Mali devices", and GameHub's
+    current engine is GameSir Frame Gen (GSFG 1.1, hub.xiaoji.com/en/gsfg): a Vulkan compute
+    shader model with half-precision weights baked in and motion estimation at a chosen
+    resolution (e.g. 60% = the flowScale 0.6 default), not `VK_NV_optical_flow`. It runs on any
+    Vulkan GPU, Mali included; the app downloads/updates it (it is inside XiaoJi's closed
+    GameHub/PC Engine plugin/firmware, so it cannot be taken into this recomp). BannerHub v6 is
+    built on GameHub 6.3.1, so it has that engine; an older stock GameHub still has the
+    Adreno-only `libGameScopeVK` optical-flow shim. Our frame generation is the blend fallback:
+    same controls and defaults, no motion compensation. A motion-estimation compute pass of our
+    own was not added: it cannot be tested without the phone and untested GPU compute in the
+    default path risks hangs.
   - **What is implemented** (no motion vectors: a blend of the last two real frames, the only
     thing the guest renderer can feed without a motion-vector pass or a heavy shader on Mali):
     - `gtav_native_frame_gen` (default on, unchanged): generated frames are inserted before each
