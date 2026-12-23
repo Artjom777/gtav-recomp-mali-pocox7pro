@@ -142,6 +142,16 @@ void SaveProfiles(const std::vector<FrameGenProfile>& profiles) {
     out << p.name << '|' << p.mult << '|' << p.preset << '|' << fmt::format("{:.2f}", p.flow) << '|' << p.engine << '\n';
 }
 
+// Hover help text. Phones: never shown (a finger tap on a control, or on the expand arrow of a
+// section, must not pop up a text box).
+void Tooltip(const char* text) {
+#if !GTAV_MENU_PHONE
+  ImGui::SetTooltip("%s", text);
+#else
+  (void)text;
+#endif
+}
+
 bool GetBool(const char* name) { return rex::cvar::GetFlagByName(name) == "true"; }
 void SetBool(const char* name, bool value) { rex::cvar::SetFlagByName(name, value ? "true" : "false"); }
 
@@ -211,6 +221,11 @@ void EnsureContext(uint32_t h) {
   io.IniFilename = nullptr;
   io.LogFilename = nullptr;
   io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+#if GTAV_MENU_PHONE
+  // Phones: no Dear ImGui error tooltip or red ID-conflict box, and no tooltips on tap.
+  io.ConfigDebugHighlightIdConflicts = false;
+  io.ConfigErrorRecoveryEnableTooltip = false;
+#endif
   g_scale = std::max(1.0f, float(h) / 720.0f);
 #if GTAV_MENU_PHONE
   g_scale *= 1.6f;  // a 5.4 to 6.7-inch screen driven by fingers: larger text and controls
@@ -229,6 +244,10 @@ void EnsureContext(uint32_t h) {
 #if GTAV_MENU_PHONE
   // Rows a finger can hit: taller controls with space between them, a slider grab and a scroll
   // bar wide enough to drag, and a margin around every control that still counts as a hit.
+  // No tooltip on hover (SetTooltip calls below stay desktop-only): a finger tap near a control
+  // must not show a popup text box.
+  style.HoverFlagsForTooltipMouse = ImGuiHoveredFlags_None;
+  style.HoverFlagsForTooltipNav = ImGuiHoveredFlags_None;
   style.FramePadding = ImVec2(8.0f, 10.0f);
   style.ItemSpacing = ImVec2(10.0f, 8.0f);
   style.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
@@ -303,7 +322,7 @@ void Build(uint32_t fps, double frame_ms) {
       SetBool(name, v);
       changed = true;
     }
-    if (help && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", help);
+    if (help && ImGui::IsItemHovered()) Tooltip(help);
   };
   // Combos and sliders. Desktop: the label to the right of a control `width` wide. Phones: the
   // label on its own line and the control as wide as its column, so the whole row is the target.
@@ -359,7 +378,7 @@ void Build(uint32_t fps, double frame_ms) {
       changed = true;
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("3D rendering resolution: above the Xbox's 1280x720 it is supersampled down to the screen,\n"
+      Tooltip("3D rendering resolution: above the Xbox's 1280x720 it is supersampled down to the screen,\n"
                         "which smooths edges (on top of the game's FXAA). The HUD stays at the game's own size.\n"
                         "Takes effect the next time the game starts.");
     if (std::abs(now - started) > 0.01)
@@ -426,7 +445,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Eco / Flow / Bal / Boost / Clear / Max, like GameHub's preset list (Bal is the\n"
+        Tooltip("Eco / Flow / Bal / Boost / Clear / Max, like GameHub's preset list (Bal is the\n"
                           "default). Clear and Max keep generated frames closer to real frames, so a\n"
                           "double edge is fainter, at a slightly less even motion.");
       int mult = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_multiplier").c_str());
@@ -438,7 +457,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("x2: one generated frame per real frame, x3: two, x4: three.\n"
+        Tooltip("x2: one generated frame per real frame, x3: two, x4: three.\n"
                           "A fast display shows them all; the fps counter reports all shown frames.\n"
                           "Generated frames take extra GPU time, so x3/x4 cost more than x2.");
       float flow = float(std::atof(rex::cvar::GetFlagByName("gtav_native_frame_gen_flow").c_str()));
@@ -447,7 +466,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("How far a generated frame moves toward the next real frame:\n"
+        Tooltip("How far a generated frame moves toward the next real frame:\n"
                           "lower = fainter double edges, higher = smoother motion (1.00 = even spacing).");
       static const char* kEngines[] = {"Auto (ZeroFG)", "Blend"};
       int engine = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_engine").c_str());
@@ -457,7 +476,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Auto: ZeroFG (open-source optical-flow frame generation for mobile Vulkan GPUs, the\n"
+        Tooltip("Auto: ZeroFG (open-source optical-flow frame generation for mobile Vulkan GPUs, the\n"
                           "open counterpart of GameHub/BannerHub v6's GameSir frame generation) when the GPU\n"
                           "supports Vulkan 1.3 with synchronization2; otherwise, or if ZeroFG cannot start,\n"
                           "generated frames are blends of the last two real frames.\n"
@@ -480,7 +499,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("A saved set of frame generation settings: frames per real frame, preset, flow\n"
+        Tooltip("A saved set of frame generation settings: frames per real frame, preset, flow\n"
                           "strength and engine. Choose one to apply it.");
       const float fg_half =
           (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
@@ -497,7 +516,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Saves the settings above as a new profile (Profile 1, Profile 2, ...) in the\n"
+        Tooltip("Saves the settings above as a new profile (Profile 1, Profile 2, ...) in the\n"
                           "profile list. Stored in gtav_frame_gen_profiles.ini next to the game.");
       if (selected > 0) {
 #if GTAV_MENU_PHONE
@@ -526,7 +545,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("On: the emulated GPU trails the game by 2 ms instead of 6 (about 20%% more fps).\n"
+        Tooltip("On: the emulated GPU trails the game by 2 ms instead of 6 (about 20%% more fps).\n"
                           "Off: the tested setting; with On, watch foliage and distant meshes while driving.");
     }
 #if GTAV_MENU_PHONE
@@ -539,7 +558,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("On: reflections on cars and wet roads update at half the frame rate (2-5%% more fps).");
+        Tooltip("On: reflections on cars and wet roads update at half the frame rate (2-5%% more fps).");
     }
 #endif
     {
@@ -552,7 +571,7 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
       if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Extra threads that turn each frame into GPU commands next to the renderer's own.\n"
+        Tooltip("Extra threads that turn each frame into GPU commands next to the renderer's own.\n"
                           "More fps where the renderer limits the frame rate (many draws, fast CPU);\n"
                           "none, or slightly less, where the game itself is the limit (phones).");
     }
@@ -567,7 +586,7 @@ void Build(uint32_t fps, double frame_ms) {
       changed = true;
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Lower: textures the game streams in show up sooner (fewer gray blocks), more CPU.");
+      Tooltip("Lower: textures the game streams in show up sooner (fewer gray blocks), more CPU.");
   };
   auto language = [&] {
     // The console language (XGetLanguage): the game's text and menus. Read when the game starts.
@@ -581,7 +600,7 @@ void Build(uint32_t fps, double frame_ms) {
       rex::cvar::SetFlagByName("user_language", std::to_string(choice + 1));
       changed = true;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Text and menus (speech stays English). Applied at the next start.");
+    if (ImGui::IsItemHovered()) Tooltip("Text and menus (speech stays English). Applied at the next start.");
     if (now != started) ImGui::TextColored(ImVec4(1, 0.8f, 0.3f, 1), "Restart the game to apply the new language.");
   };
   auto shaders = [&] {
@@ -618,7 +637,7 @@ void Build(uint32_t fps, double frame_ms) {
       if (!g_last_report.empty()) gtav::bug_report::ShowInFolder(g_last_report);
     }
     if (ImGui::IsItemHovered())
-      ImGui::SetTooltip("Zips the game log, crash info, your settings and system info into one file.\n"
+      Tooltip("Zips the game log, crash info, your settings and system info into one file.\n"
                         "Attach it to an issue on github.com/andrewnakas/gtav-recomp/issues.");
     if (!g_last_report.empty()) ImGui::TextWrapped("Saved: %s", g_last_report.c_str());
   };

@@ -1108,8 +1108,10 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 - The hint and red outline on the expand arrow were Dear ImGui's ID-conflict error tooltip: the
   "Frame generation" checkbox and the collapsible header had the same label and therefore the
   same ID. The header now uses `Frame generation###frame_gen_section`, so the IDs differ; the
-  error tooltip and the red conflict box no longer appear. The phone focus outline
-  (ImGuiCol_NavCursor) is also transparent and the controller hint inside "Advanced" is removed.
+  error tooltip and the red conflict box no longer appear. On phones the Dear ImGui error tooltip
+  and ID-conflict highlight are disabled too, all hover tooltips (`Tooltip()`) are off, the focus
+  outline (ImGuiCol_NavCursor) is transparent, and the controller hint inside "Advanced" is removed:
+  tapping an expand arrow shows no text or hint.
 - On-screen gamepad layout can be customized: "Move buttons" in the phone menu closes it and
   opens a drag editor (the Menu button becomes "Done", hint at the top); positions are saved in
   `gtav_touch_layout.ini` (`label x y`, fractions of the screen width/height) and "Reset layout"
