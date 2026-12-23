@@ -784,11 +784,34 @@ index 0c334f8..8a62c96 100644
  
  //=============================================================================
  // Setjmp/Longjmp
+diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
+index 7a711a8..d9d4421 100644
+--- a/src/audio/audio_system.cpp
++++ b/src/audio/audio_system.cpp
+@@ -24,8 +24,17 @@
+ #include <rex/thread.h>
+ #include <rex/cvar.h>
+ 
++// Android: the guest's audio thread mixes and submits a frame every 5.3 ms. During the game's heavy
++// frames it can be 100+ ms late; with the 8-frame queue (43 ms) the device then ran dry and played
++// silence (the log showed up to 20% of the frames silent, heard as gaps). 32 frames = 170 ms of
++// slack; the XAudio client keeps the queue that far ahead.
++#ifdef __ANDROID__
++#define REX_AUDIO_MAXQFRAMES_DEFAULT 32
++#else
++#define REX_AUDIO_MAXQFRAMES_DEFAULT 8
++#endif
+ REXCVAR_DEFINE_INT32(
+-    audio_maxqframes, 8, "Audio",
++    audio_maxqframes, REX_AUDIO_MAXQFRAMES_DEFAULT, "Audio",
+     "Max buffered audio frames (range 4-64). Lower reduces latency but may cause stuttering.");
+ 
+ // As with normal Microsoft, there are like twelve different ways to access
 diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
-index 20a2cd8..a7ec321 100644
+index 20a2cd8..5002445 100644
 --- a/src/audio/sdl/sdl_audio_driver.cpp
 +++ b/src/audio/sdl/sdl_audio_driver.cpp
-@@ -11,10 +11,19 @@
+@@ -11,10 +11,24 @@
  
  #include <algorithm>
  #include <array>
@@ -800,6 +823,11 @@ index 20a2cd8..a7ec321 100644
 +#include <string>
 +#include <thread>
 +#include <vector>
++
++#ifdef __ANDROID__
++#include <pthread.h>
++#include <sys/prctl.h>
++#endif
  
  #include <rex/assert.h>
  #include <rex/audio/conversion.h>
@@ -808,7 +836,7 @@ index 20a2cd8..a7ec321 100644
  #include <rex/audio/downmix.h>
  #include <rex/audio/flags.h>
  #include <rex/audio/sdl/sdl_audio_driver.h>
-@@ -24,7 +33,37 @@
+@@ -24,7 +38,46 @@
  #include <rex/perf/counter.h>
  #include <SDL3/SDL.h>
  
@@ -839,14 +867,23 @@ index 20a2cd8..a7ec321 100644
 +REXCVAR_DEFINE_BOOL(audio_force_stereo, REX_AUDIO_FORCE_STEREO_DEFAULT, "Audio",
 +                    "Submit the stereo fold even when the device reports more channels (macOS reports 6 for "
 +                    "built-in stereo speakers and its own 5.1 fold drops the centre channel: no dialogue)");
-+REXCVAR_DEFINE_INT32(audio_device_frames, 256, "Audio",
++// Android: 512 samples (10.7 ms) per callback, 21 ms of device buffer. With 256 samples a callback
++// thread held back by the game's heavy frames underran AAudio (crackle in the sound). The guest is
++// still handed credits one 256-sample frame per 5.3 ms by the pacer, so this only deepens the
++// device side.
++#ifdef __ANDROID__
++#define REX_AUDIO_DEVICE_FRAMES_DEFAULT 512
++#else
++#define REX_AUDIO_DEVICE_FRAMES_DEFAULT 256
++#endif
++REXCVAR_DEFINE_INT32(audio_device_frames, REX_AUDIO_DEVICE_FRAMES_DEFAULT, "Audio",
 +                     "Audio device period in samples (0 = SDL default); one guest frame is 256");
 +REXCVAR_DEFINE_STRING(audio_dump_raw, "", "Audio",
 +                      "Append the device mix (float32, interleaved, device rate/channels) to this file, also when muted");
  
  namespace rex::audio::sdl {
  
-@@ -39,6 +78,12 @@ SDLAudioDriver::~SDLAudioDriver() {
+@@ -39,6 +92,12 @@ SDLAudioDriver::~SDLAudioDriver() {
  bool SDLAudioDriver::Initialize() {
    // Set audio category for proper OS audio handling
    SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");
@@ -859,7 +896,7 @@ index 20a2cd8..a7ec321 100644
  
    // Set app name for audio device identification
    SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, "rexglue");
-@@ -49,6 +94,25 @@ bool SDLAudioDriver::Initialize() {
+@@ -49,6 +108,25 @@ bool SDLAudioDriver::Initialize() {
    }
    sdl_initialized_ = true;
  
@@ -885,7 +922,7 @@ index 20a2cd8..a7ec321 100644
    SDL_AudioSpec desired_spec = {};
    SDL_AudioSpec obtained_spec = {};
    desired_spec.freq = frame_frequency_;
-@@ -59,12 +123,14 @@ bool SDLAudioDriver::Initialize() {
+@@ -59,12 +137,14 @@ bool SDLAudioDriver::Initialize() {
                                            SDLCallback, this);
    if (!sdl_stream_) {
      REXAPU_ERROR("SDL_OpenAudioDeviceStream() failed: {}", SDL_GetError());
@@ -900,7 +937,7 @@ index 20a2cd8..a7ec321 100644
      return false;
    }
  
-@@ -75,7 +141,7 @@ bool SDLAudioDriver::Initialize() {
+@@ -75,7 +155,7 @@ bool SDLAudioDriver::Initialize() {
  
    // A 1-channel device gets the stereo fold too, then SDL collapses to mono.
    // Handing it a 6ch stream instead would use SDL's own downmix.
@@ -909,7 +946,7 @@ index 20a2cd8..a7ec321 100644
      SDL_DestroyAudioStream(sdl_stream_);
      sdl_stream_ = nullptr;
      desired_spec.channels = 2;
-@@ -84,12 +150,14 @@ bool SDLAudioDriver::Initialize() {
+@@ -84,12 +164,14 @@ bool SDLAudioDriver::Initialize() {
                                              SDLCallback, this);
      if (!sdl_stream_) {
        REXAPU_ERROR("SDL_OpenAudioDeviceStream() stereo fallback failed: {}", SDL_GetError());
@@ -926,7 +963,7 @@ index 20a2cd8..a7ec321 100644
      }
    }
  
-@@ -103,12 +171,93 @@ bool SDLAudioDriver::Initialize() {
+@@ -103,12 +185,100 @@ bool SDLAudioDriver::Initialize() {
  
    if (!SDL_ResumeAudioDevice(sdl_device)) {
      REXAPU_ERROR("SDL_ResumeAudioDevice() failed: {}", SDL_GetError());
@@ -984,6 +1021,13 @@ index 20a2cd8..a7ec321 100644
 +void SDLAudioDriver::PacerThread() {
 +  using Clock = std::chrono::steady_clock;
 +  const auto period = std::chrono::nanoseconds(1000000000ll * channel_samples_ / frame_frequency_);
++#ifdef __ANDROID__
++  // Name it so the game's thread pass (gtav android_threads.cpp, "SDLAudio" prefix) puts it on the
++  // fast cores at audio priority, and wake on time: this thread hands the guest one frame every
++  // 5.3 ms, and a late wake-up leaves the device with nothing to play (a gap in the sound).
++  pthread_setname_np(pthread_self(), "SDLAudioPacer");
++  prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
++#endif
 +#ifdef _WIN32
 +  SetThreadDescription(GetCurrentThread(), L"Audio pacer");
 +  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
@@ -1020,7 +1064,7 @@ index 20a2cd8..a7ec321 100644
  void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
    const auto input_frame = memory_->TranslateVirtual<float*>(frame_ptr);
    float* output_frame;
-@@ -139,6 +288,14 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
+@@ -139,6 +309,14 @@ void SDLAudioDriver::SubmitFrame(uint32_t frame_ptr) {
  }
  
  void SDLAudioDriver::Shutdown() {
@@ -1035,7 +1079,7 @@ index 20a2cd8..a7ec321 100644
    if (sdl_stream_) {
      SDL_DestroyAudioStream(sdl_stream_);
      sdl_stream_ = nullptr;
-@@ -158,6 +315,58 @@ void SDLAudioDriver::Shutdown() {
+@@ -158,6 +336,58 @@ void SDLAudioDriver::Shutdown() {
    }
  }
  
@@ -1094,7 +1138,7 @@ index 20a2cd8..a7ec321 100644
  void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int additional_amount,
                                   [[maybe_unused]] int total_amount) {
    SCOPE_profile_cpu_f("apu");
-@@ -178,15 +387,33 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -178,15 +408,33 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
    const StereoFold fold = GetStereoFold();
    const SurroundMix mix = GetSurroundMix();
    const float gain = GetOutputGain();
@@ -1128,7 +1172,7 @@ index 20a2cd8..a7ec321 100644
        if (!SDL_PutAudioStreamData(stream, data, len)) {
          REXAPU_ERROR("SDL_PutAudioStreamData() failed while filling silence: {}", SDL_GetError());
          break;
-@@ -195,9 +422,12 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -195,9 +443,12 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
      } else {
        auto buffer = driver->frames_queued_.front();
        driver->frames_queued_.pop();
@@ -1144,7 +1188,7 @@ index 20a2cd8..a7ec321 100644
          switch (driver->sdl_device_channels_) {
            case 2:
              conversion::sequential_6_BE_to_interleaved_2_LE(data, buffer, channel_samples_, fold,
-@@ -211,6 +441,8 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -211,6 +462,8 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
              assert_unhandled_case(driver->sdl_device_channels_);
              break;
          }
@@ -1153,7 +1197,7 @@ index 20a2cd8..a7ec321 100644
        }
        if (!SDL_PutAudioStreamData(stream, data, len)) {
          REXAPU_ERROR("SDL_PutAudioStreamData() failed: {}", SDL_GetError());
-@@ -219,8 +451,12 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
+@@ -219,8 +472,12 @@ void SDLAudioDriver::SDLCallback(void* userdata, SDL_AudioStream* stream, int ad
        }
        driver->frames_unused_.push(buffer);
  

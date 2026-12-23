@@ -1273,3 +1273,21 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   changes), not a continuous low-fps cause.
 - Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp`, `renderer.cpp` (host) and
   `menu.cpp` (`-D__ANDROID__`). Not checked: APK, phone.
+
+## 12-23: sound gaps ("guest late"): deeper guest queue, placed pacer, larger device period
+
+- Log `7af7ed6` (10:37-10:43): `audio: N of 1875 frames were silence (guest late), max 8 queued` with
+  N = 120-431 (6-23% of the frames silent, ~0.6-2.3 s of dropouts per 10 s while pipelines compiled
+  and the frames were heavy); quiet stretches: 0-7. The guest sound queue never held more than 8
+  frames (43 ms) - `audio_maxqframes` 8, and the guest gets no more credits than that - so any stall
+  of the guest's audio thread longer than 43 ms played silence. The SDK pacer thread (hands the guest
+  one frame per 5.3 ms) had no name, priority or core placement (`android_threads` matches only
+  `SDLAudio*` / `Audio Worker`), and the device callback was 256 samples (AAudio buffer 10.7 ms).
+- Changes in `rexglue-sdk-gtav-linux.patch`: Android default `audio_maxqframes` 32 (170 ms of queue);
+  Android default `audio_device_frames` 512 (10.7 ms callback, 21 ms AAudio buffer); pacer thread named
+  `SDLAudioPacer` (now placed on the fast cores at audio nice by `android_threads.cpp`) with timer
+  slack 1 ns on Android. `GameActivity.RELEASE_ARGS` and `tools/android/args.txt`:
+  `--audio_device_frames=512`. Graphics, render scale, frame generation and defaults untouched.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `sdl_audio_driver.cpp` and `audio_system.cpp`
+  (host and `-D__ANDROID__`); the patch applies to a clean `f5337cd` checkout. Not checked: APK build,
+  phone. Next log: `audio: ... silence (guest late), max N queued` (expect `max 32`).
