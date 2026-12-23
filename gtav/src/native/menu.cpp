@@ -62,6 +62,9 @@ constexpr const char* kSettings[] = {
     "gtav_vehicle_30fps",
     "gtav_native_vsync",
     "gtav_native_frame_gen",
+    "gtav_native_frame_gen_multiplier",
+    "gtav_native_frame_gen_preset",
+    "gtav_native_frame_gen_flow",
     "gtav_native_fps",
     "gtav_native_tile_penumbra_all",
     "gtav_native_async_pipelines",
@@ -87,8 +90,9 @@ constexpr const char* kSettings[] = {
 std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 
 // Written into gtav_settings.ini; a file from an older version gets that version's corrections
-// once when it is loaded (LoadSettings).
-constexpr int kSettingsVersion = 3;
+// once when it is loaded (LoadSettings). Version 4 adds the frame generation preset, multiplier
+// and flow strength (their cvar defaults already apply when an older file lacks them).
+constexpr int kSettingsVersion = 4;
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
@@ -336,10 +340,49 @@ void Build(uint32_t fps, double frame_ms) {
           "Driving and flying are tuned for the Xbox's 30 fps: above it steering and handling get too fast.\n"
           "On: vehicles run at 30 fps, on foot the limit above applies.");
     check("VSync", "gtav_native_vsync", "Wait for the display refresh: no tearing, fps capped at the refresh rate.");
-    check("Frame generation (FSR-style)", "gtav_native_frame_gen",
-          "On by default: in slower scenes an in-between frame (a 50/50 blend of the last two\n"
-          "real frames) is shown before each real frame, so the picture updates twice as often\n"
-          "at the same render resolution and graphics settings. Best with VSync on.");
+    check("Frame generation", "gtav_native_frame_gen",
+          "On by default: in slower scenes generated in-between frames (blends of the last two real\n"
+          "frames) are shown between real frames, so the picture updates more often at the same render\n"
+          "resolution and graphics settings. Real fps and input lag do not change; turn it off if the\n"
+          "generated frames show a double image. Best with VSync on.");
+    {
+      // Controls like GameHub / BannerHub v6 "AI Frame Generation": Eco/Flow/Bal/Boost are the
+      // standard model, Clear/Max the "clear" model (generated frames kept closer to the nearer
+      // real frame: fainter double edges). A preset sets the flow strength; the slider overrides it.
+      static const char* kPresets[] = {"Eco", "Flow", "Bal", "Boost", "Clear", "Max"};
+      static const double kPresetFlow[] = {0.2, 0.4, 0.6, 0.8, 0.6, 0.8};
+      int preset = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_preset").c_str());
+      preset = preset < 0 ? 0 : preset > 5 ? 5 : preset;
+      if (ImGui::Combo(wide("Frame generation preset", 220.0f), &preset, kPresets, 6)) {
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_preset", std::to_string(preset));
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", kPresetFlow[preset]));
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Eco / Flow / Bal / Boost / Clear / Max, like GameHub's preset list (Bal is the\n"
+                          "default). Clear and Max keep generated frames closer to real frames, so a\n"
+                          "double edge is fainter, at a slightly less even motion.");
+      int mult = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_multiplier").c_str());
+      int mult_choice = mult <= 2 ? 0 : mult == 3 ? 1 : 2;
+      static const char* kMult[] = {"x2", "x3", "x4"};
+      if (ImGui::Combo(wide("Frames per real frame", 220.0f), &mult_choice, kMult, 3)) {
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_multiplier",
+                                 mult_choice == 0 ? "2" : mult_choice == 1 ? "3" : "4");
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("x2: one generated frame per real frame, x3: two, x4: three.\n"
+                          "A fast display shows them all (at 30 fps a 120 Hz screen fits x4); the real\n"
+                          "frame rate does not change, and a slower display just presents fewer.");
+      float flow = float(std::atof(rex::cvar::GetFlagByName("gtav_native_frame_gen_flow").c_str()));
+      if (ImGui::SliderFloat(wide("Flow strength", 220.0f), &flow, 0.2f, 1.0f, "%.2f")) {
+        rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", flow));
+        changed = true;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How far a generated frame moves toward the next real frame:\n"
+                          "lower = fainter double edges, higher = smoother motion (1.00 = even spacing).");
+    }
     check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };
   auto accuracy = [&] {

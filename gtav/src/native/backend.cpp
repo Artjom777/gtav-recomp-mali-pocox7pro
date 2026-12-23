@@ -2336,11 +2336,12 @@ struct Backend::Impl {
   std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> blit_pipelines;
   uint32_t blit_sampler = 0;
 
-  // Frame generation (renderer.cpp): 0.5 * a + 0.5 * b as two additive passes of PSResolve (Mode
-  // 0, Scale 0.5): the target is cleared to black first, then the first texture is added and the
-  // second added on top. One pipeline per destination format.
+  // Frame generation (renderer.cpp): weight_a * a + weight_b * b as two additive passes of
+  // PSResolve (Mode 0, Scale = the weight): the target is cleared to black first, then the first
+  // texture is added and the second added on top. One pipeline per destination format.
   std::unordered_map<uint32_t, std::unique_ptr<RenderPipeline>> frame_gen_pipelines;
-  bool BlendFrames(RenderCommandList* list, uint32_t a, uint32_t b, RenderFormat format) {
+  bool BlendFrames(RenderCommandList* list, uint32_t a, uint32_t b, float weight_a, float weight_b,
+                   RenderFormat format) {
     // Same pipeline layout and sets 0-3 as the draws: only the state this function changes is
     // reset (the draws' layout, descriptor sets and buffers stay bound).
     ResetDrawState(kDsPush | kDsPipeline | kDsViewports | kDsScissor | kDsBias);
@@ -2367,11 +2368,11 @@ struct Backend::Impl {
     list->setGraphicsDescriptorSet(texture_set.get(), 2);
     list->setGraphicsDescriptorSet(sampler_set.get(), 3);
     int32_t push[6] = {int32_t(a), 0, 0, 0, 0, 0};
-    const float half = 0.5f;
-    std::memcpy(&push[4], &half, 4);
+    std::memcpy(&push[4], &weight_a, 4);
     list->setGraphicsPushConstants(0, push, 0, sizeof(push));
     list->drawInstanced(3, 1, 0, 0);
     push[0] = int32_t(b);
+    std::memcpy(&push[4], &weight_b, 4);
     list->setGraphicsPushConstants(0, push, 0, sizeof(push));
     list->drawInstanced(3, 1, 0, 0);
     return true;
@@ -8282,9 +8283,9 @@ void Backend::TransitionTexture(RenderCommandList* list, RenderTexture* texture,
   impl_->TransitionTexture(list, texture, layout);
 }
 
-bool Backend::BlendFrames(RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b,
-                          RenderFormat target_format) {
-  return impl_->BlendFrames(list, descriptor_a, descriptor_b, target_format);
+bool Backend::BlendFrames(RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b, float weight_a,
+                          float weight_b, RenderFormat target_format) {
+  return impl_->BlendFrames(list, descriptor_a, descriptor_b, weight_a, weight_b, target_format);
 }
 
 void Backend::WriteDump() {

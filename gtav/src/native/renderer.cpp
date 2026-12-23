@@ -67,9 +67,18 @@ REXCVAR_DEFINE_DOUBLE(gtav_native_slow_gpu_ms, GTAV_SLOW_GPU_MS_DEFAULT, "GTAV",
                       "next 60 frames pass by pass and log the table (at most three a run; 0: never)");
 REXCVAR_DEFINE_BOOL(gtav_native_vsync, false, "GTAV", "Native renderer: wait for vertical sync when presenting (off by default: uncapped)");
 REXCVAR_DEFINE_BOOL(gtav_native_frame_gen, true, "GTAV",
-                    "Native renderer: frame generation (on by default). In slower scenes the screen shows an in-between "
-                    "frame (a 50/50 blend of the last two real frames) before each real frame, so the picture updates "
-                    "twice as often without lowering the render resolution or any graphics setting; best with VSync on");
+                    "Native renderer: frame generation (on by default). In slower scenes the screen shows generated "
+                    "in-between frames (blends of the last two real frames) before each real frame, so the picture "
+                    "updates more often without lowering the render resolution or any graphics setting; best with "
+                    "VSync on");
+REXCVAR_DEFINE_INT32(gtav_native_frame_gen_multiplier, 2, "GTAV",
+                     "Native renderer frame generation: pictures shown per real frame (2, 3 or 4; 2 is the default)");
+REXCVAR_DEFINE_INT32(gtav_native_frame_gen_preset, 2, "GTAV",
+                     "Native renderer frame generation preset (like GameHub/BannerHub v6): 0 Eco, 1 Flow, 2 Bal, "
+                     "3 Boost, 4 Clear, 5 Max");
+REXCVAR_DEFINE_DOUBLE(gtav_native_frame_gen_flow, 0.6, "GTAV",
+                      "Native renderer frame generation flow strength (0.2 to 1.0): how far a generated frame moves "
+                      "toward the next real frame (1.0: evenly spaced in-betweens; Bal default: 0.6)");
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 extern "C" long long gtav_ios_clear_metal_cache();  // ios_setup.mm; bytes removed
 #endif
@@ -204,9 +213,12 @@ const bool g_plume_input_attachments = (plume::g_colorInputAttachments = [] {
 constexpr size_t kMaxQueuedFrames = 2;
 // Two frames in flight + one being presented. Android lets an app hold only
 // (images - minImageCount + 1) images before presenting (minImageCount is 3 on Adreno), so it needs
-// more images or vkAcquireNextImageKHR blocks forever with frames still in flight.
+// more images or vkAcquireNextImageKHR blocks forever with frames still in flight. Frame generation
+// holds up to 4 images at once on Android (the real frame + 3 generated frames at x4), so it asks
+// for 7 there (plume clamps that to the surface's maxImageCount; the renderer then limits the
+// multiplier to what it got, see the gen_cap check below).
 #ifdef __ANDROID__
-constexpr uint32_t kSwapchainBuffers = 5;
+constexpr uint32_t kSwapchainBuffers = 7;
 #else
 constexpr uint32_t kSwapchainBuffers = 3;
 #endif
@@ -970,11 +982,11 @@ class Renderer {
       for (int k = 0; k < 2; k++) {
         lists_[i][k] = queue_cmd_->createCommandList();
         present_lists_[i][k] = queue_cmd_->createCommandList();
-        gen_lists_[i][k] = queue_cmd_->createCommandList();
+        for (int j = 0; j < 3; j++) gen_lists_[i][k][j] = queue_cmd_->createCommandList();
       }
       fences_[i] = device_->createCommandFence();
       acquires_[i] = device_->createCommandSemaphore();
-      gen_acquires_[i] = device_->createCommandSemaphore();
+      for (int j = 0; j < 3; j++) gen_acquires_[i][j] = device_->createCommandSemaphore();
       gpu_times_[i] = device_->createQueryPool(2);
     }
     CreateFramebuffers();
@@ -1460,17 +1472,22 @@ class Renderer {
       resetting_[slot][used].store(1, std::memory_order_relaxed);
       plume::RenderCommandList* a = lists_[slot][used].get();
       plume::RenderCommandList* b = present_lists_[slot][used].get();
-      plume::RenderCommandList* g = gen_lists_[slot][used].get();
-      const bool reset_gen = gen_used_[slot][used];
-      gen_used_[slot][used] = false;
+      plume::RenderCommandList* g0 = gen_lists_[slot][used][0].get();
+      plume::RenderCommandList* g1 = gen_lists_[slot][used][1].get();
+      plume::RenderCommandList* g2 = gen_lists_[slot][used][2].get();
+      const bool reset_gen0 = gen_used_[slot][used][0], reset_gen1 = gen_used_[slot][used][1],
+                 reset_gen2 = gen_used_[slot][used][2];
+      gen_used_[slot][used][0] = gen_used_[slot][used][1] = gen_used_[slot][used][2] = false;
       std::vector<plume::RenderCommandList*> chunks;  // (record workers: the lists of the frame's other chunks)
       for (uint32_t i = 0; i < chunk_used_[slot][used]; i++) chunks.push_back(chunk_lists_[slot][used][i].get());
       chunk_used_[slot][used] = 0;
       std::atomic<int>* flag = &resetting_[slot][used];
-      resetter_.Push([a, b, g, reset_gen, flag, chunks = std::move(chunks)] {
+      resetter_.Push([a, b, g0, g1, g2, reset_gen0, reset_gen1, reset_gen2, flag, chunks = std::move(chunks)] {
         a->resetAhead();
         b->resetAhead();
-        if (reset_gen) g->resetAhead();
+        if (reset_gen0) g0->resetAhead();
+        if (reset_gen1) g1->resetAhead();
+        if (reset_gen2) g2->resetAhead();
         for (plume::RenderCommandList* l : chunks) l->resetAhead();
         flag->store(0, std::memory_order_release);
       });
@@ -1644,20 +1661,60 @@ class Renderer {
                               : 0.0;
     gen_last_frame_ = gen_now;
     if (gen_dt > 0.0 && gen_dt < 250.0) gen_ema_ms_ = gen_ema_ms_ > 0.0 ? gen_ema_ms_ * 0.9 + gen_dt * 0.1 : gen_dt;
+    // Frame generation settings, like GameHub / BannerHub v6 "AI Frame Generation": preset
+    // Eco/Flow/Bal/Boost/Clear/Max, x2/x3/x4 frames per real frame, flow strength 0.2-1.0. Clear and
+    // Max are the "clear" model: their generated frames stay closer to the nearer real frame, so a
+    // double edge (ghost) is fainter. The real render rate, resolution and graphics are untouched.
+    const int gen_preset = std::min(std::max(REXCVAR_GET(gtav_native_frame_gen_preset), 0), 5);
+    const double gen_flow = std::min(std::max(REXCVAR_GET(gtav_native_frame_gen_flow), 0.2), 1.0);
+    int gen_mult = std::min(std::max(REXCVAR_GET(gtav_native_frame_gen_multiplier), 2), 4);
+    const bool gen_clear = gen_preset >= 4;
     const bool gen_wanted = REXCVAR_GET(gtav_native_frame_gen) && front && !shot &&
                             !(backend_ok_ && backend_.Dumping()) && gen_ema_ms_ > 20.0 && gen_ema_ms_ < 100.0;
     const bool gen_hist_ok = gen_wanted && EnsureGenHistory(swapchain_->getWidth(), swapchain_->getHeight());
-    bool gen = gen_hist_ok && gen_prev_valid_;
-    uint32_t image = 0, gen_image = 0;
+    // A frame holds (1 + generated) swap chain images at once; leave 3 for presentation and frames in
+    // flight (the Android limit: an app may hold images - minImageCount + 1 images).
+#ifdef __ANDROID__
+    const int gen_cap = int(swapchain_->getTextureCount()) - 3;
+#else
+    const int gen_cap = 2;  // 3 swap chain images (1 generated frame per real frame, as before)
+#endif
+    if (gen_mult > gen_cap) gen_mult = gen_cap;
+    const bool gen = gen_hist_ok && gen_prev_valid_ && gen_mult >= 2;
+    // Weight of the current frame in generated frame k (k = 1 .. mult-1, from previous toward
+    // current): evenly spaced at flow 1.0, closer to the previous frame at lower flow.
+    float gen_weights[3] = {};
+    const int gen_want = gen ? gen_mult - 1 : 0;
+    for (int k = 0; k < gen_want; k++) {
+      double weight = gen_flow * double(k + 1) / double(gen_mult);
+      if (gen_clear) weight = 0.5 + (weight - 0.5) * 1.35;
+      gen_weights[k] = float(weight < 0.02 ? 0.02 : weight > 0.98 ? 0.98 : weight);
+    }
+    if (gen) {
+      static std::string gen_logged;
+      std::string cfg = fmt::format("x{} preset {} flow {:.2f} (x{} in use, {} swap chain images)",
+                                    REXCVAR_GET(gtav_native_frame_gen_multiplier), gen_preset, gen_flow, gen_mult,
+                                    swapchain_->getTextureCount());
+      if (cfg != gen_logged) {
+        gen_logged = cfg;
+        REXLOG_INFO("[native] frame generation: {}", cfg);
+      }
+    }
+    uint32_t image = 0, gen_images[3] = {};
+    int gen_count = 0;  // generated frames actually acquired this frame
     list_ = present_lists_[slot][pair_[slot]].get();
     list_->begin();
-    bool acquired, acquired_gen = false;
+    bool acquired = false;
     {
       std::lock_guard lock(present_mutex_);
       acquired = swapchain_->acquireTexture(acquires_[slot].get(), &image);
-      if (acquired && gen) acquired_gen = swapchain_->acquireTexture(gen_acquires_[slot].get(), &gen_image);
+      if (acquired) {
+        for (int k = 0; k < gen_want; k++) {
+          if (!swapchain_->acquireTexture(gen_acquires_[slot][k].get(), &gen_images[gen_count])) break;
+          gen_count++;
+        }
+      }
     }
-    if (!acquired_gen) gen = false;
 #ifdef __ANDROID__
     if (!acquired) surface_lost_ = true;  // (VK_ERROR_SURFACE_LOST_KHR): SurfaceReady rebuilds it
 #endif
@@ -1784,26 +1841,28 @@ class Renderer {
       list_->barriers(plume::RenderBarrierStage::NONE,
                       plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
     }
-    const bool gen_did = gen;  // a second swap chain image was acquired for an in-between frame
+    const int gen_did = gen_count;  // swap chain images acquired for generated frames
     list_->end();
     if (backend_ok_) backend_.EndFrame(slot);
-    plume::RenderCommandList* gen_list = nullptr;
-    if (gen_did) {
-      gen_list = gen_lists_[slot][pair_[slot]].get();
-      gen_used_[slot][pair_[slot]] = true;
+    plume::RenderCommandList* gen_lists[3] = {};
+    for (int k = 0; k < gen_did; k++) {
+      plume::RenderCommandList* gen_list = gen_lists_[slot][pair_[slot]][k].get();
+      gen_lists[k] = gen_list;
+      gen_used_[slot][pair_[slot]][k] = true;
       gen_list->begin();
       plume::RenderTexture* cur = gen_hist_[gen_cur_].get();
       plume::RenderTexture* prev = gen_hist_[gen_cur_ ^ 1].get();
       backend_.TransitionTexture(gen_list, prev, plume::RenderTextureLayout::SHADER_READ);
       backend_.TransitionTexture(gen_list, cur, plume::RenderTextureLayout::SHADER_READ);
-      plume::RenderTexture* gen_target = swapchain_->getTexture(gen_image);
+      plume::RenderTexture* gen_target = swapchain_->getTexture(gen_images[k]);
       gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
                          plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
-      gen_list->setFramebuffer(framebuffers_[gen_image].get());
+      gen_list->setFramebuffer(framebuffers_[gen_images[k]].get());
       gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
       gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
       gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-      backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], kSwapchainFormat);
+      backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
+                           gen_weights[k], kSwapchainFormat);
       gen_list->barriers(plume::RenderBarrierStage::NONE,
                          plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::PRESENT));
       gen_list->end();
@@ -1816,17 +1875,23 @@ class Renderer {
     plume::RenderCommandSemaphore* wait = acquires_[slot].get();
     plume::RenderCommandSemaphore* signal = release_[image].get();
     plume::RenderCommandFence* fence = fences_[slot].get();
-    if (gen_list) {
-      plume::RenderCommandSemaphore* gen_wait = gen_acquires_[slot].get();
-      plume::RenderCommandSemaphore* gen_signal = release_[gen_image].get();
-      submitter_.Push([this, lists, gen_list, wait, gen_wait, signal, gen_signal, fence, image, gen_image] {
-        const plume::RenderCommandList* ls[2] = {lists, gen_list};
-        plume::RenderCommandSemaphore* ws[2] = {wait, gen_wait};
-        plume::RenderCommandSemaphore* sgs[2] = {signal, gen_signal};
-        queue_cmd_->executeCommandLists(ls, 2, ws, 2, sgs, 2, fence);
+    if (gen_did > 0) {
+      plume::RenderCommandSemaphore* gen_waits[3] = {};
+      plume::RenderCommandSemaphore* gen_signals[3] = {};
+      for (int k = 0; k < gen_did; k++) {
+        gen_waits[k] = gen_acquires_[slot][k].get();
+        gen_signals[k] = release_[gen_images[k]].get();
+      }
+      submitter_.Push([this, lists, gen_lists, gen_did, gen_waits, gen_signals, wait, signal, fence, image,
+                       gen_images] {
+        const plume::RenderCommandList* ls[4] = {lists, gen_lists[0], gen_lists[1], gen_lists[2]};
+        plume::RenderCommandSemaphore* ws[4] = {wait, gen_waits[0], gen_waits[1], gen_waits[2]};
+        plume::RenderCommandSemaphore* sgs[4] = {signal, gen_signals[0], gen_signals[1], gen_signals[2]};
+        const uint32_t count = uint32_t(1 + gen_did);
+        queue_cmd_->executeCommandLists(ls, count, ws, count, sgs, count, fence);
         std::lock_guard lock(present_mutex_);
-        // The in-between frame goes on screen first, then the real one.
-        swapchain_->present(gen_image, &sgs[1], 1);
+        // The generated frames go on screen first, in order, then the real one.
+        for (int k = 0; k < gen_did; k++) swapchain_->present(gen_images[k], &sgs[1 + k], 1);
         swapchain_->present(image, &sgs[0], 1);
       });
     } else {
@@ -2255,10 +2320,11 @@ class Renderer {
   std::unique_ptr<DeferredCommandList> deferred_;  // --gtav_native_record_thread
   std::unique_ptr<plume::RenderCommandList> present_lists_[Backend::kFramesInFlight][2];  // window copy
   // Frame generation (--gtav_native_frame_gen): in-between frames blended from the last two real
-  // frames. gen_hist_ ping-pong: gen_cur_ holds this frame, gen_cur_ ^ 1 the previous one.
-  std::unique_ptr<plume::RenderCommandList> gen_lists_[Backend::kFramesInFlight][2];
-  bool gen_used_[Backend::kFramesInFlight][2] = {};
-  std::unique_ptr<plume::RenderCommandSemaphore> gen_acquires_[Backend::kFramesInFlight];
+  // frames. gen_hist_ ping-pong: gen_cur_ holds this frame, gen_cur_ ^ 1 the previous one. Up to
+  // three generated frames per real frame (x4), each with its own command list and semaphore.
+  std::unique_ptr<plume::RenderCommandList> gen_lists_[Backend::kFramesInFlight][2][3];
+  bool gen_used_[Backend::kFramesInFlight][2][3] = {};
+  std::unique_ptr<plume::RenderCommandSemaphore> gen_acquires_[Backend::kFramesInFlight][3];
   std::unique_ptr<plume::RenderTexture> gen_hist_[2];
   std::unique_ptr<plume::RenderTextureView> gen_hist_view_[2];
   uint32_t gen_desc_[2] = {};

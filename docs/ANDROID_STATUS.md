@@ -1001,3 +1001,46 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     `gtav_settings.ini` version 3 migration on Android applies the same once to an existing file
     (1920x1080, `ApplyPreset(false)`), then saves. Any item can still be changed in the menu.
     The 1920x1080 default costs GPU time: it is chosen as asked, not measured on the phone.
+
+- Frame generation like GameHub / BannerHub v6 "AI Frame Generation" (12-23, asked: x2/x3/x4,
+  power/quality presets and kinds like BannerHub v6, on by default):
+  - **What BannerHub v6 uses**: GameHub 6.x's `libGameScopeVK.so` ICD shim, which calls
+    `VK_NV_optical_flow` (`vkCmdOpticalFlowExecuteNV`) between the last two frames and runs its
+    embedded `delta`/`gamma` compute network to warp an in-between frame, plus a 10-byte
+    `gamescope.control` mmap (enabled, flowScale, model, multiplier 2-4). The extension is only
+    provided by XiaoJi's Mesa Turnip fork (`libvulkan_freedreno.so`, compute reimplementation for
+    Adreno 6xx/7xx/8xx); the stock ARM/Mali driver on the POCO X7 Pro's Mali-G720 does not expose
+    it and `libGameScopeVK` silently falls back to passthrough on Mali (its own FAQ says frame
+    generation needs Adreno). No MediaTek/Mali equivalent API exists for apps. So the GameHub
+    engine itself cannot be reused here; the feature was built into this renderer with the same
+    controls and defaults (see the BannerHub reports `AI_FRAME_GENERATION_REPORT.md` and
+    `VK_NV_OPTICAL_FLOW_ON_ADRENO.md`).
+  - **What is implemented** (no motion vectors: a blend of the last two real frames, the only
+    thing the guest renderer can feed without a motion-vector pass or a heavy shader on Mali):
+    - `gtav_native_frame_gen` (default on, unchanged): generated frames are inserted before each
+      real frame while the smoothed frame time is 20-100 ms.
+    - `gtav_native_frame_gen_multiplier` x2 / x3 / x4 (default x2): x2 shows 1 generated frame per
+      real frame, x3 two, x4 three. Each generated frame is `(1-w) * previous + w * current` with
+      `w = flow * k / multiplier` (order: previous -> current), drawn as two additive PSResolve
+      passes into its own swap chain image (`Backend::BlendFrames` now takes both weights).
+    - `gtav_native_frame_gen_preset` Eco / Flow / Bal / Boost / Clear / Max (default Bal), the
+      GameHub preset names and flow values (0.2 / 0.4 / 0.6 / 0.8 / 0.6 / 0.8); picking one sets
+      the flow strength, the slider overrides it. Clear and Max are the "clear" model:
+      `w = 0.5 + (w - 0.5) * 1.35` (clamped 0.02-0.98), so the generated frame stays closer to
+      the nearer real frame and a double edge is fainter.
+    - `gtav_native_frame_gen_flow` slider 0.20-1.00 (default 0.60): lower = less ghosting, higher
+      = smoother motion; 1.00 gives evenly spaced in-betweens.
+    - Android swap chain buffer count 5 -> 7 (`kSwapchainBuffers`, plume now clamps
+      `minImageCount` to the surface's `maxImageCount`/`minImageCount`): a frame holds the real
+      image + up to 3 generated images at once, and Android only lets an app hold
+      `images - minImageCount + 1` images. The renderer limits the multiplier to what the swap
+      chain got (`textureCount - 3`), so a device that clamps the count falls back to x3/x2
+      instead of blocking in `vkAcquireNextImageKHR`. Each generated frame has its own command
+      list and acquire semaphore; all lists are submitted together (real list first, generated
+      lists after it) and the generated frames are presented first, in order, then the real one.
+    - Log line on change: `[native] frame generation: xN preset P flow F (xM in use, K swap chain
+      images)`. `gtav_settings.ini` version is now 4 (the new keys are written on the next save;
+      old files keep their saved frame-gen toggle and get the new defaults).
+    - Real fps, render resolution, and graphics do not change; the generated frames cost extra
+      full-screen blend passes (2 draws per generated frame), so x3/x4 cost more GPU time than
+      x2. Not built, run or measured on the phone here (no phone tunnel).

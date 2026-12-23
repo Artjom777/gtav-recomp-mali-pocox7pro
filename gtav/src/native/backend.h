@@ -91,14 +91,14 @@ class Backend {
   void Blit(plume::RenderCommandList* list, uint32_t descriptor, plume::RenderFormat target_format);
 
   // Frame generation (renderer.cpp): the renderer's screen-sized textures are given a descriptor
-  // in the texture heap (0 on failure); BlendFrames draws 0.5 * a + 0.5 * b over the bound
-  // framebuffer (the callers clears it to black first; both textures are the target's size).
+  // in the texture heap (0 on failure); BlendFrames draws weight_a * a + weight_b * b over the bound
+  // framebuffer (the caller clears it to black first; both textures are the target's size).
   uint32_t RegisterBlitTexture(plume::RenderTexture* texture, plume::RenderTextureView* view);
   void ReleaseBlitTexture(uint32_t descriptor);  // freed with the next frame's deferred frees
   // Layout transition of one of those textures (the backend keeps its current layout).
   void TransitionTexture(plume::RenderCommandList* list, plume::RenderTexture* texture, plume::RenderTextureLayout layout);
-  bool BlendFrames(plume::RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b,
-                   plume::RenderFormat target_format);
+  bool BlendFrames(plume::RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b, float weight_a,
+                   float weight_b, plume::RenderFormat target_format);
 
   // Draws `value` as an on-screen counter with its top-left corner at (x, y).
   void DrawCounter(plume::RenderCommandList* list, uint32_t value, int32_t x, int32_t y, uint32_t scale,
