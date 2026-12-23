@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -375,6 +376,7 @@ void Build(uint32_t fps, double frame_ms) {
     render_scale("Resolution / anti-aliasing", kScales, kNames, 5, 260.0f);
   };
 #endif
+  std::function<void()> frame_gen;  // defined after pacing, used by it on desktop
   auto pacing = [&] {
     check(GTAV_MENU_PHONE ? "30 fps in vehicles" : "30 fps in vehicles (Xbox handling)", "gtav_vehicle_30fps",
           "Driving and flying are tuned for the Xbox's 30 fps: above it steering and handling get too fast.\n"
@@ -385,6 +387,12 @@ void Build(uint32_t fps, double frame_ms) {
           "picture updates 2-4 times per real frame at the same render resolution and graphics\n"
           "settings. The fps counter shows the shown frames (generated frames included).\n"
           "Turn it off if the generated frames show a double image. Best with VSync on.");
+#if !GTAV_MENU_PHONE
+    frame_gen();
+#endif
+    check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
+  };
+  frame_gen = [&] {
     {
       // Controls like GameHub / BannerHub v6 "AI Frame Generation": Eco/Flow/Bal/Boost are the
       // standard model, Clear/Max the "clear" model (generated frames kept closer to the nearer
@@ -477,7 +485,6 @@ void Build(uint32_t fps, double frame_ms) {
         changed = true;
       }
     }
-    check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };
   auto accuracy = [&] {
     check("Per-pixel sun shadows", "gtav_native_tile_penumbra_all",
@@ -610,6 +617,7 @@ void Build(uint32_t fps, double frame_ms) {
   bug_report();
   ImGui::Columns(1);
   ImGui::Separator();
+  if (ImGui::CollapsingHeader("Frame generation")) frame_gen();
   if (ImGui::CollapsingHeader("Advanced")) {
     accuracy();
     textures();
