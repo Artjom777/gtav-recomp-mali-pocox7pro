@@ -1,8 +1,12 @@
 package com.gtavrecomp.app;
 
+import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 
 import java.io.BufferedReader;
@@ -69,6 +73,53 @@ public class GameActivity extends SDLActivity {
         }
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        hideSystemBars();
+    }
+
+    /**
+     * Fullscreen edge-to-edge with bars that only show while swiped.
+     *
+     * SDL only hides the bars once while it starts. If the notification shade is pulled down
+     * right at launch, or the display resolution changes, the system bars can stay on screen
+     * (a black strip that never goes away) and the game window stays smaller than the screen.
+     * Re-applying the fullscreen flags on every focus gain and configuration change brings the
+     * full screen back.
+     */
+    private void hideSystemBars() {
+        try {
+            Window window = getWindow();
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.setDecorFitsSystemWindows(false);
+                WindowInsetsController controller = window.getInsetsController();
+                if (controller != null) {
+                    controller.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    controller.hide(WindowInsets.Type.systemBars());
+                }
+            } else {
+                window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN |
+                        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
+                        View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
+                        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
+                        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION |
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "hideSystemBars: " + e);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Display resolution / density or screen size changed: keep the game fullscreen.
+        hideSystemBars();
     }
 
     private static boolean isPocoX7(String model) {

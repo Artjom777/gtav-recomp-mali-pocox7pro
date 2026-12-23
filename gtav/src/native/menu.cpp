@@ -220,6 +220,10 @@ void EnsureContext(uint32_t h) {
   io.Fonts->AddFontDefault(&font);
   ImGui::StyleColorsDark();
   ImGuiStyle& style = ImGui::GetStyle();
+#if GTAV_MENU_PHONE
+  // No keyboard/gamepad focus outline (the red box on a collapsible header after a tap).
+  style.Colors[ImGuiCol_NavCursor] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+#endif
   style.WindowRounding = 6.0f;
   style.FrameRounding = 4.0f;
 #if GTAV_MENU_PHONE
@@ -393,6 +397,21 @@ void Build(uint32_t fps, double frame_ms) {
     check("FPS counter", "gtav_native_fps", "Frames per second in the top-left corner.");
   };
   frame_gen = [&] {
+    // Phones: one compact line per control (short label on the left) so the frame generation
+    // settings fit in the free space of the right column without making the menu long.
+    auto fg = [&](const char* label, const char* short_label) -> const char* {
+#if GTAV_MENU_PHONE
+      ImGui::AlignTextToFramePadding();
+      ImGui::TextUnformatted(short_label);
+      ImGui::SameLine();
+      ImGui::SetNextItemWidth(-FLT_MIN);
+      wide_id = std::string("##") + label;
+      return wide_id.c_str();
+#else
+      (void)short_label;
+      return wide(label, 220.0f);
+#endif
+    };
     {
       // Controls like GameHub / BannerHub v6 "AI Frame Generation": Eco/Flow/Bal/Boost are the
       // standard model, Clear/Max the "clear" model (generated frames kept closer to the nearer
@@ -401,7 +420,7 @@ void Build(uint32_t fps, double frame_ms) {
       static const double kPresetFlow[] = {0.2, 0.4, 0.6, 0.8, 0.6, 0.8};
       int preset = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_preset").c_str());
       preset = preset < 0 ? 0 : preset > 5 ? 5 : preset;
-      if (ImGui::Combo(wide("Frame generation preset", 220.0f), &preset, kPresets, 6)) {
+      if (ImGui::Combo(fg("Frame generation preset", "Preset"), &preset, kPresets, 6)) {
         rex::cvar::SetFlagByName("gtav_native_frame_gen_preset", std::to_string(preset));
         rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", kPresetFlow[preset]));
         changed = true;
@@ -413,7 +432,7 @@ void Build(uint32_t fps, double frame_ms) {
       int mult = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_multiplier").c_str());
       int mult_choice = mult <= 2 ? 0 : mult == 3 ? 1 : 2;
       static const char* kMult[] = {"x2", "x3", "x4"};
-      if (ImGui::Combo(wide("Frames per real frame", 220.0f), &mult_choice, kMult, 3)) {
+      if (ImGui::Combo(fg("Frames per real frame", "Frames"), &mult_choice, kMult, 3)) {
         rex::cvar::SetFlagByName("gtav_native_frame_gen_multiplier",
                                  mult_choice == 0 ? "2" : mult_choice == 1 ? "3" : "4");
         changed = true;
@@ -423,7 +442,7 @@ void Build(uint32_t fps, double frame_ms) {
                           "A fast display shows them all; the fps counter reports all shown frames.\n"
                           "Generated frames take extra GPU time, so x3/x4 cost more than x2.");
       float flow = float(std::atof(rex::cvar::GetFlagByName("gtav_native_frame_gen_flow").c_str()));
-      if (ImGui::SliderFloat(wide("Flow strength", 220.0f), &flow, 0.2f, 1.0f, "%.2f")) {
+      if (ImGui::SliderFloat(fg("Flow strength", "Flow"), &flow, 0.2f, 1.0f, "%.2f")) {
         rex::cvar::SetFlagByName("gtav_native_frame_gen_flow", fmt::format("{:.2f}", flow));
         changed = true;
       }
@@ -433,7 +452,7 @@ void Build(uint32_t fps, double frame_ms) {
       static const char* kEngines[] = {"Auto (ZeroFG)", "Blend"};
       int engine = std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_engine").c_str());
       engine = engine == 1 ? 1 : 0;
-      if (ImGui::Combo(wide("Frame generation engine", 220.0f), &engine, kEngines, 2)) {
+      if (ImGui::Combo(fg("Frame generation engine", "Engine"), &engine, kEngines, 2)) {
         rex::cvar::SetFlagByName("gtav_native_frame_gen_engine", engine == 0 ? "0" : "1");
         changed = true;
       }
@@ -451,7 +470,7 @@ void Build(uint32_t fps, double frame_ms) {
       std::vector<const char*> names;
       names.push_back("Current settings");
       for (const auto& p : profiles) names.push_back(p.name.c_str());
-      if (ImGui::Combo(wide("Frame generation profile", 220.0f), &selected, names.data(), int(names.size())) &&
+      if (ImGui::Combo(fg("Frame generation profile", "Profile"), &selected, names.data(), int(names.size())) &&
           selected > 0) {
         const FrameGenProfile& p = profiles[size_t(selected - 1)];
         rex::cvar::SetFlagByName("gtav_native_frame_gen_multiplier", std::to_string(p.mult));
@@ -463,7 +482,9 @@ void Build(uint32_t fps, double frame_ms) {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("A saved set of frame generation settings: frames per real frame, preset, flow\n"
                           "strength and engine. Choose one to apply it.");
-      if (ImGui::Button("Save as new profile", ImVec2(220.0f, 0.0f))) {
+      const float fg_half =
+          (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+      if (ImGui::Button("Save as new profile", ImVec2(GTAV_MENU_PHONE ? fg_half : 220.0f, 0.0f))) {
         FrameGenProfile p;
         p.mult = std::clamp(std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_multiplier").c_str()), 2, 4);
         p.preset = std::clamp(std::atoi(rex::cvar::GetFlagByName("gtav_native_frame_gen_preset").c_str()), 0, 5);
@@ -478,7 +499,12 @@ void Build(uint32_t fps, double frame_ms) {
       if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Saves the settings above as a new profile (Profile 1, Profile 2, ...) in the\n"
                           "profile list. Stored in gtav_frame_gen_profiles.ini next to the game.");
-      if (selected > 0 && ImGui::Button("Delete profile", ImVec2(220.0f, 0.0f))) {
+      if (selected > 0) {
+#if GTAV_MENU_PHONE
+        ImGui::SameLine();
+#endif
+      }
+      if (selected > 0 && ImGui::Button("Delete profile", ImVec2(GTAV_MENU_PHONE ? fg_half : 220.0f, 0.0f))) {
         profiles.erase(profiles.begin() + (selected - 1));
         SaveProfiles(profiles);
         selected = 0;
@@ -614,15 +640,27 @@ void Build(uint32_t fps, double frame_ms) {
     }
   }
   language();
+  frame_gen();
+  {
+    // Button layout editor: drag the on-screen gamepad buttons to new places, then tap Done.
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    const bool custom = touch::HasCustomLayout();
+    if (ImGui::Button("Move buttons", ImVec2(custom ? half : -FLT_MIN, 0.0f))) {
+      touch::BeginLayoutEdit();
+      open = false;
+    }
+    if (custom) {
+      ImGui::SameLine();
+      if (ImGui::Button("Reset layout", ImVec2(half, 0.0f))) touch::ResetLayout();
+    }
+  }
   bug_report();
   ImGui::Columns(1);
   ImGui::Separator();
-  if (ImGui::CollapsingHeader("Frame generation")) frame_gen();
   if (ImGui::CollapsingHeader("Advanced")) {
     accuracy();
     textures();
     shaders();
-    ImGui::TextDisabled("Controller: RB + Back opens and closes this menu; D-pad + A to change, B to close.");
   }
 #else
   presets();

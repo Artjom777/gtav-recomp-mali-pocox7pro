@@ -8,6 +8,7 @@
 #include "touch_controls.h"
 
 #include "menu.h"
+#include "paths.h"
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
@@ -19,7 +20,10 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <mutex>
+#include <sstream>
+#include <string>
 #include <unordered_map>
 
 #if defined(__APPLE__)
@@ -105,7 +109,63 @@ std::atomic<bool> g_watch_added{false};
 float Scale() { return float(std::clamp(REXCVAR_GET(gtav_touch_scale), 0.5, 2.0)); }
 float Inset() { return float(std::clamp(REXCVAR_GET(gtav_touch_inset), 0.0, 0.5)); }
 
+// Custom button positions (the button layout editor): centre as a fraction of the screen width
+// and height. Kept in gtav_touch_layout.ini next to the game: label x y per moved control.
+struct CustomPos {
+  bool custom = false;
+  float x = 0.0f, y = 0.0f;
+};
+std::mutex g_pos_mutex;
+CustomPos g_pos[kControlCount];
+std::atomic<bool> g_edit{false};
+
+std::filesystem::path LayoutPath() { return gtav::native::ExeDir() / "gtav_touch_layout.ini"; }
+
+void LoadLayout() {
+  std::ifstream in(LayoutPath());
+  std::string line;
+  while (std::getline(in, line)) {
+    if (line.empty() || line[0] == '#') continue;
+    std::istringstream ss(line);
+    std::string name;
+    float x = 0.0f, y = 0.0f;
+    if (!(ss >> name >> x >> y) || x < 0.0f || x > 1.0f || y < 0.0f || y > 1.0f) continue;
+    for (int i = 0; i < kControlCount; i++) {
+      if (kControls[i].kind == kMenu || name != kControls[i].label) continue;
+      g_pos[i] = {true, x, y};
+      break;
+    }
+  }
+}
+void EnsureLayoutLoaded() {
+  static std::once_flag once;
+  std::call_once(once, LoadLayout);
+}
+void SaveLayout() {
+  std::ofstream out(LayoutPath());
+  out << "# GTA V touch button layout: label x y (fractions of the screen width and height)\n";
+  std::lock_guard lock(g_pos_mutex);
+  for (int i = 0; i < kControlCount; i++)
+    if (kControls[i].kind != kMenu && g_pos[i].custom)
+      out << kControls[i].label << ' ' << g_pos[i].x << ' ' << g_pos[i].y << '\n';
+}
+bool GetCustom(int i, float* x, float* y) {
+  std::lock_guard lock(g_pos_mutex);
+  if (!g_pos[i].custom) return false;
+  *x = g_pos[i].x;
+  *y = g_pos[i].y;
+  return true;
+}
+void SetCustom(int i, float x, float y) {
+  std::lock_guard lock(g_pos_mutex);
+  g_pos[i].custom = true;
+  g_pos[i].x = x;
+  g_pos[i].y = y;
+}
+
 float CenterX(int i, float w, float h) {
+  float cx, cy;
+  if (GetCustom(i, &cx, &cy)) return cx * w;
   const Control& c = kControls[i];
   const float s = Scale();
   if (c.kind == kMenu) return w * 0.5f;
@@ -118,6 +178,8 @@ float CenterX(int i, float w, float h) {
 
 // Rows keep their order from top to bottom; scaled up, they are squeezed back onto the screen.
 float CenterY(int i, float h) {
+  float cx, cy;
+  if (GetCustom(i, &cx, &cy)) return cy * h;
   const Control& c = kControls[i];
   const float r = c.r * Scale();
   return std::clamp(c.y, r + 0.02f, 1.0f - r - 0.02f) * h;
@@ -141,7 +203,42 @@ bool OnEvent(void*, SDL_Event* e) {
   float w = g_w.load(), h = g_h.load();
   if (w <= 0 || h <= 0) return true;
   float x = e->tfinger.x * w, y = e->tfinger.y * h;
+  EnsureLayoutLoaded();
   std::lock_guard lock(g_mutex);
+  if (g_edit.load()) {
+    // Layout editor: drag a button to move it; the Menu button ends the editor.
+    if (e->type == SDL_EVENT_FINGER_DOWN) {
+      const int hit = Hit(x, y, w, h);
+      if (hit >= 0 && kControls[hit].kind == kMenu) {
+        g_edit.store(false);
+        g_fingers.clear();
+        SaveLayout();
+      } else if (hit >= 0) {
+        Finger f;
+        f.owner = hit;
+        f.x0 = f.x = x;
+        f.y0 = f.y = y;
+        g_fingers[e->tfinger.fingerID] = f;
+      }
+    } else if (e->type == SDL_EVENT_FINGER_MOTION) {
+      auto it = g_fingers.find(e->tfinger.fingerID);
+      if (it != g_fingers.end()) {
+        it->second.x = x;
+        it->second.y = y;
+        const int i = it->second.owner;
+        if (i >= 0 && kControls[i].kind != kMenu && w > 0 && h > 0) {
+          const float r = Radius(i, h);
+          const float cx = std::clamp(x, std::min(r, w * 0.5f), std::max(w - r, w * 0.5f));
+          const float cy = std::clamp(y, std::min(r, h * 0.5f), std::max(h - r, h * 0.5f));
+          SetCustom(i, cx / w, cy / h);
+        }
+      }
+    } else {
+      if (g_fingers.erase(e->tfinger.fingerID)) SaveLayout();
+    }
+    g_packet++;
+    return true;
+  }
   if (e->type == SDL_EVENT_FINGER_DOWN) {
     Finger f;
     f.owner = Hit(x, y, w, h);
@@ -178,6 +275,12 @@ void Fill(X_INPUT_GAMEPAD* pad) {
   if (menu::IsOpen()) {
     std::lock_guard lock(g_mutex);
     g_fingers.clear();
+  }
+  if (g_edit.load()) {  // layout editor: touches move buttons, not the gamepad
+    pad->buttons = 0;
+    pad->left_trigger = pad->right_trigger = 0;
+    pad->thumb_lx = pad->thumb_ly = pad->thumb_rx = pad->thumb_ry = 0;
+    return;
   }
   uint16_t buttons = 0;
   uint8_t lt = 0, rt = 0;
@@ -279,7 +382,28 @@ bool Visible() {
   return !pad.load();
 }
 
+void BeginLayoutEdit() {
+  EnsureLayoutLoaded();
+  g_edit.store(true);
+}
+bool IsEditing() { return g_edit.load(); }
+bool HasCustomLayout() {
+  EnsureLayoutLoaded();
+  std::lock_guard lock(g_pos_mutex);
+  for (int i = 0; i < kControlCount; i++)
+    if (kControls[i].kind != kMenu && g_pos[i].custom) return true;
+  return false;
+}
+void ResetLayout() {
+  {
+    std::lock_guard lock(g_pos_mutex);
+    for (int i = 0; i < kControlCount; i++) g_pos[i] = {};
+  }
+  SaveLayout();
+}
+
 float MenuButtonBottom(float h) {
+  EnsureLayoutLoaded();
   if (!Visible()) return 0.0f;
   for (int i = 0; i < kControlCount; i++)
     if (kControls[i].kind == kMenu) return CenterY(i, h) + Radius(i, h);
@@ -287,6 +411,7 @@ float MenuButtonBottom(float h) {
 }
 
 void Draw(ImDrawList* list, float w, float h) {
+  EnsureLayoutLoaded();
   g_w = w;
   g_h = h;
   if (!g_watch_added.exchange(true)) SDL_AddEventWatch(OnEvent, nullptr);
@@ -302,13 +427,23 @@ void Draw(ImDrawList* list, float w, float h) {
   const ImU32 fill = IM_COL32(255, 255, 255, 40), fill_on = IM_COL32(255, 255, 255, 110);
   const ImU32 edge = IM_COL32(255, 255, 255, 120), text = IM_COL32(255, 255, 255, 200);
   const bool menu_open = menu::IsOpen();
+  const bool editing = g_edit.load();
+  if (editing) {
+    const char* hint = "Drag buttons to move. Tap Done.";
+    const float size = 15.0f * std::max(1.0f, h / 720.0f);
+    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, hint);
+    const ImVec2 at((w - ts.x) * 0.5f, h * 0.23f);
+    list->AddRectFilled(ImVec2(at.x - 10.0f, at.y - 6.0f), ImVec2(at.x + ts.x + 10.0f, at.y + ts.y + 6.0f),
+                        IM_COL32(0, 0, 0, 170), 6.0f);
+    list->AddText(ImGui::GetFont(), size, at, IM_COL32(255, 255, 255, 255), hint);
+  }
   for (int i = 0; i < kControlCount; i++) {
     if (menu_open && kControls[i].kind != kMenu) continue;
     ImVec2 c(CenterX(i, w, h), CenterY(i, h));
     float r = Radius(i, h);
     list->AddCircleFilled(c, r, held[i] ? fill_on : fill, 32);
     list->AddCircle(c, r, edge, 32, 2.0f);
-    const char* label = kControls[i].label;
+    const char* label = editing && kControls[i].kind == kMenu ? "Done" : kControls[i].label;
     float size = r * 0.8f;
     ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.0f, label);
     list->AddText(ImGui::GetFont(), size, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), text, label);

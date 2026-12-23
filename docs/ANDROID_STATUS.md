@@ -1100,3 +1100,27 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     renderer/menu pass `g++ -fsyntax-only` with `GTAV_HAVE_ZEROFG=1` (host stubs and `__ANDROID__`);
     patches apply to clean clones. Not checked: on-device run on the POCO X7 Pro (no phone tunnel),
     the APK build itself, ZeroFG's real fps cost and image quality on Mali-G720/PanVK.
+
+## Phone menu cleanup, button layout, startup/window fixes (12-23)
+
+- Frame generation settings moved from a collapsible header into the right column under the
+  language selector (compact one-line rows: Preset, Frames, Flow, Engine, Profile; Save/Delete on
+  one row), so they use the free space without making the menu longer. The collapsible "Frame
+  generation" header is gone; "Advanced" stays.
+- The phone focus outline (ImGuiCol_NavCursor) is transparent and the controller hint inside
+  "Advanced" is removed: tapping the expand arrow no longer shows a box or hint.
+- On-screen gamepad layout can be customized: "Move buttons" in the phone menu closes it and
+  opens a drag editor (the Menu button becomes "Done", hint at the top); positions are saved in
+  `gtav_touch_layout.ini` (`label x y`, fractions of the screen width/height) and "Reset layout"
+  restores the defaults. Game input is off while editing.
+- Resolution change / window fixes: `GameActivity` now handles `density` and `fontScale`
+  configuration changes (the manifest lists them for both activities), so changing the phone's
+  display resolution no longer recreates the activity. `hideSystemBars()` re-applies edge-to-edge
+  fullscreen on every focus gain and configuration change, so pulling the notification shade at
+  launch does not leave the system bars (a black strip) on screen.
+- Plume (`plume-gtav.patch`): swap chain resize now uses the surface `currentExtent` when defined,
+  and `needsResize()` compares against the last window size, so a clamped extent cannot make the
+  swap chain recreate forever.
+- Checked here: `g++ -fsyntax-only` for `menu.cpp` and `touch_controls.cpp` (host and `__ANDROID__`
+  with `GTAV_HAVE_ZEROFG=1`), manifest XML parse. Not checked: APK build, Java compile (no Android
+  SDK), and on-device behavior (no phone).

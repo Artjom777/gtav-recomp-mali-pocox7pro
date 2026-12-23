@@ -25,4 +25,11 @@ float MenuButtonBottom(float h);
 // Draws the controls into the overlay (swap chain size w x h pixels).
 void Draw(ImDrawList* list, float w, float h);
 
+// Button layout editor: the controls can be dragged to new places; the Menu button becomes
+// "Done". The layout is saved in gtav_touch_layout.ini next to the game.
+void BeginLayoutEdit();
+bool IsEditing();
+bool HasCustomLayout();
+void ResetLayout();
+
 }  // namespace gtav::native::touch
