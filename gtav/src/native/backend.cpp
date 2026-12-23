@@ -1305,10 +1305,41 @@ class PipelineWarmer {
   static constexpr uint32_t kMagic = 0x32504C47;
 
   void Start(RenderDevice* device, const RenderPipelineLayout* layout, const RenderShader* gs,
-             std::filesystem::path file, std::string spirv_dir, const std::atomic<int>* demand) {
+             std::filesystem::path file, std::string spirv_dir, const std::atomic<int>* demand,
+             double render_scale) {
     device_ = device, layout_ = layout, gs_ = gs, spirv_dir_ = std::move(spirv_dir), demand_ = demand;
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
+    // The render scale is a shader specialization constant (g_PixelScaleInv): after it changes,
+    // every pipeline the graphics driver made is a cache miss and is compiled again from scratch.
+    // On a phone each such compile takes seconds to minutes; warming up the whole saved list at
+    // once (hundreds of pipelines, on the little cores) then kept the boot screen waiting for the
+    // pipelines it needs (12-23: a resolution change and a restart stuck on the legal screen and
+    // the game never started; only clearing the app's data helped, because that removed this
+    // list). A new scale now starts like a first install: the saved warm-up list is dropped and
+    // the pipelines compile as the game uses them; the list is rebuilt from this run's uses. The
+    // driver's pipeline cache (vk_pipelines.bin) is kept: it also holds the other scales.
+    {
+      const std::filesystem::path scale_file = file.parent_path() / "pipelines_scale.txt";
+      double saved_scale = 0;
+      if (FILE* f = std::fopen(scale_file.string().c_str(), "rb")) {
+        (void)std::fscanf(f, "%lf", &saved_scale);
+        std::fclose(f);
+      }
+      if (!(saved_scale > 0) || std::fabs(saved_scale - render_scale) > 0.005) {
+        if (std::filesystem::exists(file, ec)) {
+          REXLOG_INFO("[native] render scale {:.3f} (saved pipeline list: {}): dropping the warm-up list; pipelines compile "
+                      "as the game uses them this run",
+                      render_scale, saved_scale > 0 ? fmt::format("{:.3f}", saved_scale) : std::string("none"));
+        }
+        std::filesystem::remove(file, ec);
+        std::filesystem::remove(file.parent_path() / "pipelines_used.bin", ec);
+        if (FILE* f = std::fopen(scale_file.string().c_str(), "wb")) {
+          std::fprintf(f, "%.4f\n", render_scale);
+          std::fclose(f);
+        }
+      }
+    }
     std::vector<uint8_t> data;
     if (FILE* f = std::fopen(file.string().c_str(), "rb")) {
       std::fseek(f, 0, SEEK_END);
@@ -1466,6 +1497,8 @@ class PipelineWarmer {
     return gate_left_.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < gate_until_;
   }
   uint32_t GateLeft() const { return GateActive() ? gate_left_.load(std::memory_order_acquire) : 0; }
+  // Pipelines still in the warm-up queue (compiling or waiting to compile).
+  uint32_t Remaining() const { return remaining_.load(std::memory_order_acquire); }
   // Pipelines the warm-up compiled since the last call (they are in the Vulkan pipeline cache too).
   uint32_t TakeCompiled() { return compiled_new_.exchange(0, std::memory_order_acq_rel); }
 
@@ -3577,7 +3610,7 @@ struct Backend::Impl {
       std::string dir = REXCVAR_GET(gtav_native_spirv_dir);
       pipeline_warmer.Start(device, layout.get(), rect_gs ? rectlist_gs.get() : nullptr,
                             ExeDir() / "shader_cache" / "pipelines.bin", dir.empty() ? DefaultSpirvDir() : dir,
-                            &pipeline_compiler.outstanding);
+                            &pipeline_compiler.outstanding, double(rs));
     }
     return blit_vs && blit_ps && rectlist_gs && depth_copy_pipeline;
   }
@@ -8110,7 +8143,10 @@ const std::vector<Backend::DrawNote>& Backend::LastNotes() const { return impl_-
 uint32_t Backend::Preparing() const {
   const uint32_t gate = impl_->pipeline_warmer.GateLeft();
   if (!impl_->held_run && !gate) return 0;
-  const uint32_t n = gate + uint32_t(std::max(0, impl_->pipeline_compiler.outstanding.load(std::memory_order_acquire)));
+  // "Preparing shaders: N left" also counts the warm-up queue, so a frame held while the warm-up
+  // compiles (for example right after a render scale change) shows why it waits.
+  const uint32_t n = std::max(gate, impl_->pipeline_warmer.Remaining()) +
+                     uint32_t(std::max(0, impl_->pipeline_compiler.outstanding.load(std::memory_order_acquire)));
   if (!n && impl_->held_new_textures) return 0;  // only the picture's new textures are pending
   return std::max(1u, n);
 }

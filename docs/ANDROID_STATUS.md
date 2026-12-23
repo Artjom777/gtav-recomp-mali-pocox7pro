@@ -1138,3 +1138,33 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   phone's system Vulkan driver is used) and `-DGTAV_UNIVERSAL=ON` (gpu_profile.cpp returns the
   generic profile for every phone model/chip; GTAV_GPU_PROFILE still overrides). Built for the
   ARMv8.2-A baseline; artifact `gtav-recomp-release-universal`.
+
+## Restart after a render scale change stuck on the legal screen (12-23)
+
+- Report: after changing the resolution and restarting, the game hangs on the legal text screen
+  (live fps counter and touch buttons, game picture frozen) and does not start again; only
+  clearing the app's data ("from scratch") helped. The resolution setting seemed to do nothing.
+- Cause (code analysis, no phone log): `gtav_native_render_scale` is a shader specialization
+  constant (`g_PixelScaleInv`, spec id 1). Every pipeline of the renderer carries it, so after
+  the value changes the graphics driver's pipeline cache misses on every pipeline and each one
+  is compiled again (seconds to minutes each on the POCO's Mali). At start `PipelineWarmer` was
+  compiling the whole saved list from `shader_cache/pipelines.bin` (hundreds of pipelines, 4
+  workers on the little cores), which kept the few pipelines the boot screen needs from
+  finishing. `HoldFront` then repeated the last complete frame (the legal screen) while the
+  counter, notice and touch overlay kept drawing live. Clearing the app data removed
+  `pipelines.bin`, so the warm-up had nothing to compile and the game booted again (at the
+  default 1920x1080). The earlier 12-22 default change (0.75 -> 1.5) hit the same storm.
+- Fix (`backend.cpp`): `PipelineWarmer::Start` takes the render scale, stores it in
+  `shader_cache/pipelines_scale.txt`, and when it differs from the saved one drops
+  `pipelines.bin` and `pipelines_used.bin` (logs it) instead of warming up: the run starts like
+  a first install, the pipelines compile as the game uses them and the list is rebuilt from
+  this run's uses. The driver cache `vk_pipelines.bin` is kept, so switching back to a scale
+  used before is fast. `Backend::Preparing()` now also counts the warm-up queue, so the frame
+  held while pipelines compile shows "Preparing shaders: N left" instead of a silent freeze.
+- Default stays the maximum phone choice ("Best (1920x1080)", render scale 1.5). The scale is
+  still read at start (the menu shows "Restart the game to apply."); lowering it lowers the 3D
+  targets (`t.scale`), so the GPU work of the scene drops; the recorder threads and frame
+  generation at screen size do not depend on it and can become the limit at the lowest scale.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` (host and `__ANDROID__` with
+  `GTAV_MENU_PHONE=1 GTAV_HAVE_ZEROFG=1`). Not checked: APK build and on-device behavior (no
+  phone, no log from the POCO); the cause is inferred from the code.
