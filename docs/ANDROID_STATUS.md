@@ -1308,3 +1308,29 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   scale, frame generation, defaults or sound.
 - Checked here: `g++ -fsyntax-only -std=c++23 -DGTAV_MENU_PHONE=1 -DGTAV_HAVE_ZEROFG=1` for
   `backend.cpp` (host, rc=0). Not checked: APK, phone, real fps.
+
+## 12-24: a stalled display, not the GPU, capped the shown frames (refresh rate, MAILBOX, no waiting for generated-frame images)
+
+- User report 12-24: "все ещё мало фпс" and a screenshot: fps counter 10 and large black 16x16-stepped
+  blocks (tiled lighting output) over the garage scene. No fresh phone log yet; the cause of the
+  blocks is not confirmed.
+- Display path (from the 12-23 logs: acquire 20-41 ms after record, submit thread busy 60-87 ms,
+  FIFO; prologue interval 24 ms even on a trivial scene):
+  - `GameActivity.java`: `requestHighestRefreshRate()` asks the display for its highest refresh
+    rate at the current resolution (120 Hz on the POCO X7 Pro) through
+    `preferredDisplayModeId`/`preferredRefreshRate`. Android otherwise runs an app at 60 Hz, where
+    every presented image (real and generated) takes a vblank: x2 is capped at 30 real frames/s.
+  - `plume-gtav.patch` (`setVsyncEnabled`): MAILBOX is used instead of FIFO when the surface has
+    it (tearing-free, newest frame wins, presents do not block on each vblank); IMMEDIATE if
+    vsync is off and supported, MAILBOX next, FIFO only as the last fallback.
+  - `plume-gtav.patch` (`tryAcquireTexture`, non-blocking `vkAcquireNextImageKHR` timeout 0) and
+    `renderer.cpp`: generated frames take only swap chain images that are free right now; a
+    generated frame never makes the game wait (ZeroFG integration guide: "show fewer generated
+    frames rather than making the game wait").
+- `backend.cpp`: the large-texture check no longer stores the ahead (start-of-frame) raw hash as
+  the current one when the sampled bytes changed; the full check hashes the current bytes.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp`, `renderer.cpp` (host) and
+  `plume_vulkan.cpp` (host), rc=0; `plume-gtav.patch` re-cut from `thirdparty/plume` and checked
+  with `git apply --check --reverse`. Not checked: APK, Java compile, phone, real fps, the black
+  blocks. Next: log from the phone (`refresh rate: requested`, `avg acquire`, `presented frames`
+  without generation / x2 / x4) and whether the blocks stay with frame generation off.

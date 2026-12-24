@@ -4106,6 +4106,7 @@ struct Backend::Impl {
         return t.descriptor;
       }
       // The sampled bytes changed: the full check below reads the current bytes, not the ahead ones.
+      pre = nullptr;
     }
     // Recheck: hash the raw guest bytes and only decode when they changed.
     if (watching) {  // before reading: a write from now on is seen

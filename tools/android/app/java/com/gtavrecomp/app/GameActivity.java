@@ -4,6 +4,7 @@ import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.Display;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -75,6 +76,48 @@ public class GameActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemBars();
+        requestHighestRefreshRate();
+    }
+
+    /**
+     * Ask the display for its highest refresh rate at the current resolution (120 Hz on the POCO
+     * X7 Pro). Android starts an app in the standard 60 Hz mode otherwise, and every presented
+     * frame (the real frame and each generated one) waits for a vblank: at 60 Hz x2 caps the game
+     * at 30 real frames a second even when the CPU and GPU have time to spare.
+     */
+    private void requestHighestRefreshRate() {
+        try {
+            Window window = getWindow();
+            WindowManager.LayoutParams lp = window.getAttributes();
+            Display display = Build.VERSION.SDK_INT >= 30 ? getDisplay()
+                                                          : window.getWindowManager().getDefaultDisplay();
+            if (display == null) return;
+            Display.Mode current = display.getMode();
+            Display.Mode best = null;
+            float bestRate = current != null ? current.getRefreshRate() : 0.0f;
+            for (Display.Mode m : display.getSupportedModes()) {
+                // Same resolution as now: only the refresh rate changes.
+                if (current != null && (m.getPhysicalWidth() != current.getPhysicalWidth() ||
+                        m.getPhysicalHeight() != current.getPhysicalHeight())) continue;
+                if (m.getRefreshRate() > bestRate + 0.5f) {
+                    bestRate = m.getRefreshRate();
+                    best = m;
+                }
+            }
+            if (best == null) {
+                Log.i(TAG, "refresh rate: already at the highest mode of this resolution ("
+                        + bestRate + " Hz)");
+                return;
+            }
+            lp.preferredDisplayModeId = best.getModeId();
+            lp.preferredRefreshRate = best.getRefreshRate();
+            window.setAttributes(lp);
+            Log.i(TAG, "refresh rate: requested " + best.getRefreshRate() + " Hz (mode "
+                    + best.getModeId() + ", was " + (current != null ? current.getRefreshRate() : 0.0f)
+                    + " Hz)");
+        } catch (Exception e) {
+            Log.w(TAG, "refresh rate: " + e);
+        }
     }
 
     /**

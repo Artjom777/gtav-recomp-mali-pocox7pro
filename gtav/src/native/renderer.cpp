@@ -1808,8 +1808,10 @@ class Renderer {
       std::lock_guard lock(present_mutex_);
       acquired = swapchain_->acquireTexture(acquires_[slot].get(), &image);
       if (acquired) {
+        // Only images that are free right now: a generated frame must never make the game wait
+        // for the display (show fewer generated frames instead).
         for (int k = 0; k < gen_want; k++) {
-          if (!swapchain_->acquireTexture(gen_acquires_[slot][k].get(), &gen_images[gen_count])) break;
+          if (!swapchain_->tryAcquireTexture(gen_acquires_[slot][k].get(), &gen_images[gen_count])) break;
           gen_count++;
         }
       }
