@@ -1382,3 +1382,23 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   sound cut, gaps fixed); memo and hash-ahead (bookkeeping only).
 - Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` (host).
   Not checked: APK, phone, real fps.
+
+## 12-24 (5): reflections missing: settings migration, and diagnostics for the tile/cube path
+
+- User report 12-24: a screenshot with almost no reflections on the cars ("куда пропали отражения").
+  No phone log. No rendering code that draws the reflection cube, its resolves or the lighting was
+  changed on 12-24: `renderer.cpp` is the pre-12-24 file plus the blocking acquire of generated
+  frames; `backend.cpp` only gained bookkeeping, the ahead-texture hash and the `pre = nullptr`
+  fix. `gtav_native_cube_every` default stays 1 (every frame), `gtav_native_tile_penumbra_all`
+  true, `gtav_native_coarse_shading` 0.
+- `menu.cpp`: settings version 8. A `gtav_settings.ini` from before gets `gtav_native_cube_every`
+  back to 1 when it was above 1 and `gtav_native_tile_penumbra_all` back to true when it was off
+  (both only raise quality; the menu can change them again).
+- `backend.cpp`: logs once whether the per-pixel sun tile variant is used
+  (`[native] per-pixel sun tiles: on ... / OFF (ps_D258EBE32001470C_tiles2.spv missing; blocky
+  shadows/reflections)`), and logs the first cube texture fetches that have no cube resolve
+  (`[native] cube texture ... sampled without a cube resolve: reflections missing there`).
+  The 10-28 journal entry ties car reflections and blocky shadows to the same tile classification
+  variant, so the next log shows whether the reflections miss the cube resolves or the tiles.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` (host) and `menu.cpp`
+  (`-D__ANDROID__`), rc=0. Not checked: APK, phone, whether the reflections come back.

@@ -3732,12 +3732,22 @@ struct Backend::Impl {
     if (ps_hash != 0xD258EBE32001470Cull || !REXCVAR_GET(gtav_native_tile_penumbra_all)) return false;
     static uint64_t checked = ~0ull;
     static bool present = false;
+    static bool logged_on = false, logged_off = false;
     if (checked != CompileGeneration()) {
       checked = CompileGeneration();
       std::string dir = REXCVAR_GET(gtav_native_spirv_dir);
       if (dir.empty()) dir = DefaultSpirvDir();
       std::error_code ec;
       present = std::filesystem::exists(dir + "/ps_D258EBE32001470C_tiles2.spv", ec);
+      // One line per state: without the variant the game's own tile classification draws
+      // (blocky shadows and car reflections), so the log tells which one ran.
+      if (present && !logged_on) {
+        logged_on = true;
+        REXLOG_INFO("[native] per-pixel sun tiles: on (ps_D258EBE32001470C_tiles2.spv found)");
+      } else if (!present && !logged_off) {
+        logged_off = true;
+        REXLOG_INFO("[native] per-pixel sun tiles: OFF (ps_D258EBE32001470C_tiles2.spv missing; blocky shadows/reflections)");
+      }
     }
     return present;
   }
@@ -4008,7 +4018,12 @@ struct Backend::Impl {
     ResolveCurrent(base & 0x1FFFFFFF);  // forgets a resolve the CPU overwrote since
     if (dim == 3) {  // cube: only resolved (render-to-cube) textures so far
       ResolvedTexture* r = LatestResolved(base & 0x1FFFFFFF, false);
-      if (!r || !r->cube_descriptor) return kNullCube;
+      if (!r || !r->cube_descriptor) {
+        static uint32_t cube_missing_logged = 0;
+        if (cube_missing_logged++ < 10)
+          REXLOG_INFO("[native] cube texture {:08X} sampled without a cube resolve: reflections missing there", base);
+        return kNullCube;
+      }
       Transition(list, r->texture.get(), RenderTextureLayout::SHADER_READ);
       if (resolved) *resolved = r->texture.get();
       return r->cube_descriptor;
