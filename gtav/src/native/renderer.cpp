@@ -1060,80 +1060,37 @@ class Renderer {
   // Frame generation history textures (screen size, swap chain format): gen_cur_ holds the frame
   // being shown, gen_cur_ ^ 1 the previous one. Dropped (and their descriptors freed) whenever the
   // framebuffers are rebuilt: a resize or a new window surface changes the size.
-  // Android: the generated frames and the history they read run at half the screen size (a
-  // quarter of the pixels) and are upscaled with a linear blit. A generated frame is synthesized
-  // in-between content, so the sharper real frame is untouched while each generated picture costs
-  // a fraction of the GPU time.
-#if defined(__ANDROID__)
-  static constexpr bool kGenHalfRes = true;
-#else
-  static constexpr bool kGenHalfRes = false;
-#endif
   void DropGenHistory() {
     for (int i = 0; i < 2; i++) {
       if (gen_desc_[i] && backend_ok_) backend_.ReleaseBlitTexture(gen_desc_[i]);
       gen_desc_[i] = 0;
       gen_hist_view_[i].reset();
-      gen_hist_fb_[i].reset();
       gen_hist_[i].reset();
     }
-    if (gen_out_desc_ && backend_ok_) backend_.ReleaseBlitTexture(gen_out_desc_);
-    gen_out_desc_ = 0;
-    gen_out_view_.reset();
-    gen_out_fb_.reset();
-    gen_out_.reset();
     gen_have_hist_ = false;
     gen_prev_valid_ = false;
     gen_cur_ = 0;
-    gen_half_ = false;
-    gen_w_ = gen_h_ = gen_sw_ = gen_sh_ = 0;
+    gen_w_ = gen_h_ = 0;
 #ifdef GTAV_HAVE_ZEROFG
     zfg_prev_seq_ = zfg_cur_seq_ = 0;
 #endif
   }
   bool EnsureGenHistory(uint32_t w, uint32_t h) {
-    if (gen_have_hist_ && gen_sw_ == w && gen_sh_ == h) return gen_desc_[0] && gen_desc_[1];
+    if (gen_have_hist_ && gen_w_ == w && gen_h_ == h) return gen_desc_[0] && gen_desc_[1];
     DropGenHistory();
     if (!backend_ok_ || !w || !h) return false;
-    bool swap_ok = false;
-    if (kGenHalfRes && swap_desc_.size() >= swapchain_->getTextureCount()) {
-      swap_ok = !swap_desc_.empty();
-      for (uint32_t d : swap_desc_) swap_ok = swap_ok && d != 0;
-    }
-    gen_half_ = kGenHalfRes && swap_ok;
-    const uint32_t gw = gen_half_ ? std::max(1u, (w + 1) / 2) : w;
-    const uint32_t gh = gen_half_ ? std::max(1u, (h + 1) / 2) : h;
-    auto make_fb = [&](const plume::RenderTexture* color) {
-      plume::RenderFramebufferDesc fb;
-      fb.colorAttachments = &color;
-      fb.colorAttachmentsCount = 1;
-      return device_->createFramebuffer(fb);
-    };
     for (int i = 0; i < 2; i++) {
-      gen_hist_[i] = device_->createTexture(plume::RenderTextureDesc::ColorTarget(gw, gh, kSwapchainFormat));
+      gen_hist_[i] = device_->createTexture(plume::RenderTextureDesc::ColorTarget(w, h, kSwapchainFormat));
       if (!gen_hist_[i]) return false;
       gen_hist_view_[i] = gen_hist_[i]->createTextureView(plume::RenderTextureViewDesc::Texture2D(kSwapchainFormat));
       if (!gen_hist_view_[i]) return false;
       gen_desc_[i] = backend_.RegisterBlitTexture(gen_hist_[i].get(), gen_hist_view_[i].get());
       if (!gen_desc_[i]) return false;
-      if (gen_half_ && !(gen_hist_fb_[i] = make_fb(gen_hist_[i].get()))) return false;
     }
-    if (gen_half_) {
-      gen_out_ = device_->createTexture(plume::RenderTextureDesc::ColorTarget(gw, gh, kSwapchainFormat));
-      if (!gen_out_) return false;
-      gen_out_view_ = gen_out_->createTextureView(plume::RenderTextureViewDesc::Texture2D(kSwapchainFormat));
-      if (!gen_out_view_) return false;
-      gen_out_desc_ = backend_.RegisterBlitTexture(gen_out_.get(), gen_out_view_.get());
-      if (!gen_out_desc_) return false;
-      if (!(gen_out_fb_ = make_fb(gen_out_.get()))) return false;
-    }
-    gen_w_ = gw;
-    gen_h_ = gh;
-    gen_sw_ = w;
-    gen_sh_ = h;
+    gen_w_ = w;
+    gen_h_ = h;
     gen_have_hist_ = true;
-    REXLOG_INFO("[native] frame generation: history textures {}x{} (screen {}x{}{})", gw, gh, w, h,
-                gen_half_ ? ", generated frames at half size and upscaled" : "");
+    REXLOG_INFO("[native] frame generation: history textures {}x{}", w, h);
     return true;
   }
 
@@ -1233,18 +1190,9 @@ class Renderer {
   }
 #endif
 
-  // The swap chain images as blit sources (frame generation: the real frame is downsampled into
-  // the history by a linear blit). Descriptors freed with the next frame when rebuilt.
-  void DropSwapBlit() {
-    if (backend_ok_)
-      for (uint32_t d : swap_desc_) backend_.ReleaseBlitTexture(d);
-    swap_desc_.clear();
-    swap_view_.clear();
-  }
   void CreateFramebuffers() {
     framebuffers_.clear();
     DropGenHistory();
-    DropSwapBlit();
     if (swapchain_->isEmpty()) return;  // no images (surface lost or zero size)
     for (uint32_t i = 0; i < swapchain_->getTextureCount(); i++) {
       const plume::RenderTexture* color = swapchain_->getTexture(i);
@@ -1252,14 +1200,6 @@ class Renderer {
       desc.colorAttachments = &color;
       desc.colorAttachmentsCount = 1;
       framebuffers_.push_back(device_->createFramebuffer(desc));
-    }
-    if (backend_ok_ && kGenHalfRes) {
-      for (uint32_t i = 0; i < swapchain_->getTextureCount(); i++) {
-        plume::RenderTexture* color = swapchain_->getTexture(i);
-        swap_view_.push_back(color ? color->createTextureView(plume::RenderTextureViewDesc::Texture2D(kSwapchainFormat))
-                                   : nullptr);
-        swap_desc_.push_back(swap_view_.back() ? backend_.RegisterBlitTexture(color, swap_view_.back().get()) : 0);
-      }
     }
     while (release_.size() < swapchain_->getTextureCount())
       release_.push_back(device_->createCommandSemaphore());
@@ -1834,11 +1774,7 @@ class Renderer {
     // A frame holds (1 + generated) swap chain images at once; leave 3 for presentation and frames in
     // flight (the Android limit: an app may hold images - minImageCount + 1 images).
 #ifdef __ANDROID__
-    // A frame holds (1 + generated) swap chain images at once, and two frames are in flight: leave
-    // at least one image free for the display so the real frame's acquire never waits (with
-    // MAILBOX the newest picture wins instead of the game waiting for a vblank).
-    const int gen_cap = std::min(int(swapchain_->getTextureCount()) - 3,
-                                 std::max(1, (int(swapchain_->getTextureCount()) - 1) / 2 - 1));
+    const int gen_cap = int(swapchain_->getTextureCount()) - 3;
 #else
     const int gen_cap = 2;  // 3 swap chain images (1 generated frame per real frame, as before)
 #endif
@@ -2000,29 +1936,13 @@ class Renderer {
       zfg_cur_seq_ = zfg_prev_seq_ + 1;  // identity of this real frame for ZeroFG
 #endif
       plume::RenderTexture* cur = gen_hist_[gen_cur_].get();
-      if (gen_half_) {
-        // Half-size history: a filtered downsample of the presented picture; ZeroFG and the blend
-        // then work at a quarter of the screen pixels.
-        list_->barriers(plume::RenderBarrierStage::GRAPHICS,
-                        plume::RenderTextureBarrier(target, plume::RenderTextureLayout::SHADER_READ));
-        backend_.TransitionTexture(list_, cur, plume::RenderTextureLayout::COLOR_WRITE);
-        list_->setFramebuffer(gen_hist_fb_[gen_cur_].get());
-        list_->setViewports(plume::RenderViewport(0, 0, float(gen_w_), float(gen_h_)));
-        list_->setScissors(plume::RenderRect(0, 0, int32_t(gen_w_), int32_t(gen_h_)));
-        list_->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-        backend_.Blit(list_, swap_desc_[image], kSwapchainFormat);
-        backend_.TransitionTexture(list_, cur, plume::RenderTextureLayout::SHADER_READ);
-        list_->barriers(plume::RenderBarrierStage::NONE,
-                        plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
-      } else {
-        list_->barriers(plume::RenderBarrierStage::COPY,
-                        plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
-        backend_.TransitionTexture(list_, cur, plume::RenderTextureLayout::COPY_DEST);
-        list_->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(cur),
-                                 plume::RenderTextureCopyLocation::Subresource(target));
-        list_->barriers(plume::RenderBarrierStage::NONE,
-                        plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
-      }
+      list_->barriers(plume::RenderBarrierStage::COPY,
+                      plume::RenderTextureBarrier(target, plume::RenderTextureLayout::COPY_SOURCE));
+      backend_.TransitionTexture(list_, cur, plume::RenderTextureLayout::COPY_DEST);
+      list_->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(cur),
+                               plume::RenderTextureCopyLocation::Subresource(target));
+      list_->barriers(plume::RenderBarrierStage::NONE,
+                      plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
     } else {
       list_->barriers(plume::RenderBarrierStage::NONE,
                       plume::RenderTextureBarrier(target, plume::RenderTextureLayout::PRESENT));
@@ -2032,7 +1952,7 @@ class Renderer {
     // Auto engine: ZeroFG when it starts on this GPU, else the blend below.
     bool zfg_use = false;
     if (gen && REXCVAR_GET(gtav_native_frame_gen_engine) == 0)
-      zfg_use = EnsureZeroFG(gen_w_, gen_h_, ZeroFGFurthest(gen_flow));
+      zfg_use = EnsureZeroFG(w, h, ZeroFGFurthest(gen_flow));
 #endif
     list_->end();
     if (backend_ok_) backend_.EndFrame(slot);
@@ -2047,20 +1967,16 @@ class Renderer {
       backend_.TransitionTexture(gen_list, prev, plume::RenderTextureLayout::SHADER_READ);
       backend_.TransitionTexture(gen_list, cur, plume::RenderTextureLayout::SHADER_READ);
       plume::RenderTexture* gen_target = swapchain_->getTexture(gen_images[k]);
-      // Destination of the in-between picture: the half-size gen_out_ (upscaled below) or the
-      // acquired image itself.
-      plume::RenderTexture* gen_dst = gen_half_ ? gen_out_.get() : gen_target;
-      const uint32_t gen_dw = gen_half_ ? gen_w_ : w, gen_dh = gen_half_ ? gen_h_ : h;
       bool gen_done = false;
 #ifdef GTAV_HAVE_ZEROFG
       if (zfg_use) {
         gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
-                           plume::RenderTextureBarrier(gen_dst, plume::RenderTextureLayout::COLOR_WRITE));
+                           plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
         zerofg::Image prev_img, cur_img, out_img;
         zerofg::Status st = zerofg::Status::kInvalidArgument;
-        if (ZeroFGImage(prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, gen_dw, gen_dh, zfg_prev_seq_, &prev_img) &&
-            ZeroFGImage(cur, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, gen_dw, gen_dh, zfg_cur_seq_, &cur_img) &&
-            ZeroFGImage(gen_dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, gen_dw, gen_dh, 0, &out_img)) {
+        if (ZeroFGImage(prev, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, zfg_prev_seq_, &prev_img) &&
+            ZeroFGImage(cur, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, w, h, zfg_cur_seq_, &cur_img) &&
+            ZeroFGImage(gen_target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, w, h, 0, &out_img)) {
           // The phases of one pair go one after another with their own contexts; ZeroFG writes
           // the target in the declared layout (COLOR_ATTACHMENT), ready for the present barrier.
           st = zfg_->Interpolate(reinterpret_cast<VkCommandBuffer>(gen_list->getNativeCommandBuffer()), zfg_ctx_,
@@ -2072,30 +1988,20 @@ class Renderer {
         } else {
           // Stop starting ZeroFG for this configuration and draw the blend into the same list.
           zfg_use = false;
-          zfg_failed_ = true; zfg_fail_w_ = gen_dw; zfg_fail_h_ = gen_dh; zfg_fail_finest_ = zfg_finest_;
+          zfg_failed_ = true; zfg_fail_w_ = zfg_w_; zfg_fail_h_ = zfg_h_; zfg_fail_finest_ = zfg_finest_;
           REXLOG_INFO("[native] frame generation: ZeroFG failed (status {}), using the blend", int(st));
         }
       }
 #endif
       if (!gen_done) {
         gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
-                           plume::RenderTextureBarrier(gen_dst, plume::RenderTextureLayout::COLOR_WRITE));
-        gen_list->setFramebuffer(gen_half_ ? gen_out_fb_.get() : framebuffers_[gen_images[k]].get());
-        gen_list->setViewports(plume::RenderViewport(0, 0, float(gen_dw), float(gen_dh)));
-        gen_list->setScissors(plume::RenderRect(0, 0, int32_t(gen_dw), int32_t(gen_dh)));
-        gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-        backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
-                             gen_weights[k], kSwapchainFormat);
-      }
-      if (gen_half_) {
-        // The in-between picture goes on screen scaled to the full swap chain image.
-        backend_.TransitionTexture(gen_list, gen_dst, plume::RenderTextureLayout::SHADER_READ);
-        gen_list->barriers(plume::RenderBarrierStage::GRAPHICS,
                            plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::COLOR_WRITE));
         gen_list->setFramebuffer(framebuffers_[gen_images[k]].get());
         gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
         gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
-        backend_.Blit(gen_list, gen_out_desc_, kSwapchainFormat);
+        gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
+                             gen_weights[k], kSwapchainFormat);
       }
       gen_list->barriers(plume::RenderBarrierStage::NONE,
                          plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::PRESENT));
@@ -2564,19 +2470,9 @@ class Renderer {
   std::unique_ptr<plume::RenderCommandSemaphore> gen_acquires_[Backend::kFramesInFlight][3];
   std::unique_ptr<plume::RenderTexture> gen_hist_[2];
   std::unique_ptr<plume::RenderTextureView> gen_hist_view_[2];
-  std::unique_ptr<plume::RenderFramebuffer> gen_hist_fb_[2];
-  // Half-size generated frame target (gen_half_): ZeroFG or the blend writes it, a linear blit
-  // upscales it into the acquired swap chain image.
-  std::unique_ptr<plume::RenderTexture> gen_out_;
-  std::unique_ptr<plume::RenderTextureView> gen_out_view_;
-  std::unique_ptr<plume::RenderFramebuffer> gen_out_fb_;
-  uint32_t gen_out_desc_ = 0;
-  // Swap chain images as blit descriptors (real frame -> history downsample).
-  std::vector<std::unique_ptr<plume::RenderTextureView>> swap_view_;
-  std::vector<uint32_t> swap_desc_;
   uint32_t gen_desc_[2] = {};
-  uint32_t gen_w_ = 0, gen_h_ = 0, gen_sw_ = 0, gen_sh_ = 0, gen_cur_ = 0;
-  bool gen_have_hist_ = false, gen_prev_valid_ = false, gen_half_ = false;
+  uint32_t gen_w_ = 0, gen_h_ = 0, gen_cur_ = 0;
+  bool gen_have_hist_ = false, gen_prev_valid_ = false;
 #ifdef GTAV_HAVE_ZEROFG
   // ZeroFG engine (Android): interpolator, its ring of frame contexts and the frame sequences.
   std::unique_ptr<zerofg::Interpolator> zfg_;

@@ -1353,3 +1353,17 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   the game's shaders and settings.
 - Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` and `backend.cpp` (host), rc=0.
   Not checked: APK build, phone, real fps, how the upscaled generated frames look.
+
+## 12-24 (3): generation quality and multiplier restored (no feature cuts)
+
+- User: "функции урезать запрещено" (do not cut features).
+- `renderer.cpp` reverted to the state before 12-24 (2): the frame generation history and every
+  generated frame are full screen size again (no half-size render, no linear upscale), and the
+  generated-frame limit is back to `images - 3` (4 of 7 on the POCO), so x2, x3 and x4 all work
+  as before. Nothing in the frame generation path is reduced or bypassed.
+- Kept from 12-24 (2): `backend.cpp` fetch-block memo 1024 -> 4096 and the last-pipeline memo
+  (bookkeeping only, no effect on output).
+- Kept: `pre = nullptr` skip for unchanged sampled textures, hash-ahead on workers, 120 Hz request,
+  MAILBOX present, `tryAcquireTexture` for generated frames, audio, menu, presets, defaults.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` and `backend.cpp` (host), rc=0.
+  Not checked: APK, phone, real fps.
