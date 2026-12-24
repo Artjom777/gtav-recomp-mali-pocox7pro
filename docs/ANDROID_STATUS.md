@@ -1367,3 +1367,18 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   MAILBOX present, `tryAcquireTexture` for generated frames, audio, menu, presets, defaults.
 - Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` and `backend.cpp` (host), rc=0.
   Not checked: APK, phone, real fps.
+
+## 12-24 (4): frame generation always delivers the chosen multiplier
+
+- User: any lowering of graphics, features or any other part of the game is forbidden; only
+  changes that improve the game without worsening anything are allowed.
+- `renderer.cpp`: generated-frame images are acquired with the blocking `acquireTexture` again
+  (12-24 (1) used the non-blocking `tryAcquireTexture` and showed fewer generated frames when the
+  display held images). With frame generation on, x2/x3/x4 now produce the full number of frames.
+- Checked and kept as non-degrading: `pre = nullptr` only forces the full texture check when the
+  sampled bytes changed (correctness fix); MAILBOX is tearing-free and only changes queueing;
+  `cube_every` default 1 (cube every frame), `coarse_shading` default 0, `keep_targets` default
+  false; full-size generation and `images - 3` cap (12-24 (3)); sound queue depth and pacer (no
+  sound cut, gaps fixed); memo and hash-ahead (bookkeeping only).
+- Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` (host).
+  Not checked: APK, phone, real fps.
