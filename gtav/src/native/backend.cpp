@@ -4914,9 +4914,13 @@ struct Backend::Impl {
     uint32_t key_size = 0;
     std::array<uint8_t, 4 + 768> key{};  // the slot mask, then the six words of each sampled slot
   };
-  static constexpr uint32_t kBlockMemoSize = 1024;
+  static constexpr uint32_t kBlockMemoSize = 4096;
   std::vector<BlockMemo> block_memo = std::vector<BlockMemo>(kBlockMemoSize);
   uint64_t block_memo_hits = 0;
+  // The last pipeline looked up (Reset at every frame's start, before pipelines are released):
+  // consecutive draws of one material reuse it without the map lookup.
+  uint64_t last_pipeline_key = 0;
+  RenderPipeline* last_pipeline = nullptr;
   // Per-slot memo of TextureDescriptor + SamplerDescriptor, keyed by the six fetch words:
   // ~20,000 slot lookups a frame repeat a few hundred fetch constants. Valid for the frame
   // (frame_generation), and until a resolve writes the slot's base address: every resolve used to
@@ -5972,9 +5976,12 @@ struct Backend::Impl {
       }
     }
     uint64_t pkey = PipelineKey(d, decl.layout_hash, bind_color, bind_count, depth, r, topo.topology, spec, diag, colorless);
-    RenderPipeline* pipeline =
-        Pipeline(pkey, vs, ps, vl, bind_color, bind_count, depth, r, topo.topology, spec, d.primitive == 8, diag, colorless,
-                 d.vs_hash, d.ps_hash);
+    RenderPipeline* pipeline = last_pipeline && last_pipeline_key == pkey
+                                   ? last_pipeline
+                                   : Pipeline(pkey, vs, ps, vl, bind_color, bind_count, depth, r, topo.topology, spec,
+                                              d.primitive == 8, diag, colorless, d.vs_hash, d.ps_hash);
+    if (pipeline)
+      last_pipeline_key = pkey, last_pipeline = pipeline;
     if (!pipeline) {
       stat_skipped++;
       if (!pipeline_failed) NoteLost(lost_pipeline, "pipeline", d, r);
@@ -7924,6 +7931,7 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
   s.tile_alias_done.clear();
   write_watch::Harvest();  // before this frame's texture and buffer lookups
   s.fetch_cache.valid = false;
+  s.last_pipeline = nullptr;
   s.slot_generation++;
   s.frame_generation++;
   s.EvictTextures();

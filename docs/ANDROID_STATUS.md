@@ -1334,3 +1334,22 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   with `git apply --check --reverse`. Not checked: APK, Java compile, phone, real fps, the black
   blocks. Next: log from the phone (`refresh rate: requested`, `avg acquire`, `presented frames`
   without generation / x2 / x4) and whether the blocks stay with frame generation off.
+
+## 12-24 (2): the generated frames cost a quarter of the pixels; leaner record bookkeeping
+
+- User: "stable 60 fps in the city, with or without generation; generation must stay working".
+- `renderer.cpp`: on Android the frame generation history and every generated frame now run at
+  half the screen size (a quarter of the pixels): the real frame is downsampled into the history
+  with a linear blit (`Backend::Blit`), ZeroFG or the blend writes a half-size output texture, and
+  a linear blit upscales it into the acquired swap chain image. The real frame keeps its full
+  resolution and sharpness. Earlier logs: x2/x4 generation was a large part of the GPU time on the
+  phone (the journal 12-23: "each generated picture is a full display-size pass").
+- Same file: at most `(images - 1) / 2 - 1` generated frames per real frame (2 of 7 on the POCO),
+  so two frames in flight never hold every swap chain image and the real frame's acquire always
+  has a free image (with MAILBOX the newest picture wins instead of the game waiting).
+- `backend.cpp`: fetch-block memo 1024 -> 4096 entries (fewer slot-loop rebuilds in the city), and
+  the last pipeline lookup is kept for consecutive draws of the same material.
+- Not changed: render scale 1.5, frame generation on by default (x2, ZeroFG), sound, menu, presets,
+  the game's shaders and settings.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` and `backend.cpp` (host), rc=0.
+  Not checked: APK build, phone, real fps, how the upscaled generated frames look.
