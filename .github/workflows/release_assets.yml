@@ -1,0 +1,28 @@
+name: Publish release APKs
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    if: github.event.head_commit.message != '' && contains(github.event.head_commit.message, 'Publish v0.6.1-android APKs')
+    steps:
+      - name: Attach APKs from the c76accb CI run to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh run download 51640835279 -D dl
+          find dl -name '*.apk' -type f -print
+          count=$(find dl -name '*.apk' -type f | wc -l)
+          test "$count" -eq 3
+          gh release upload v0.6.1-android $(find dl -name '*.apk' -type f) --clobber
+          gh release view v0.6.1-android --json assets --jq '.assets[].name'
