@@ -97,9 +97,8 @@ std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 // and flow strength, version 5 the frame generation engine (their cvar defaults already apply when
 // an older file lacks them), version 6 was a wrong Android default change (render scale 1.0,
 // frame generation off) and version 7 puts the asked Android defaults back (render scale 1.5,
-// frame generation on, "Max performance"). Version 8 turns reflections back to every frame and
-// the per-pixel sun tiles back on (a saved file from before had them lowered).
-constexpr int kSettingsVersion = 8;
+// frame generation on, "Max performance").
+constexpr int kSettingsVersion = 7;
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
@@ -827,23 +826,6 @@ void LoadSettings() {
       rex::cvar::SetFlagByName("gtav_native_frame_gen", "true");
       ApplyPreset(false);
       REXLOG_INFO("[native] settings from before version 7: 1920x1080, frame generation on, Max performance preset");
-    }
-    // Version 8 (12-24): a file from before may have the reflection cube at half rate
-    // (gtav_native_cube_every >= 2) or the per-pixel sun tiles off (gtav_native_tile_penumbra_all
-    // false, which also makes the car reflections blocky). Both are quality settings, never a
-    // default; put them back once so the reflections update every frame again.
-    if (version >= 1 && version < 8) {
-      bool restored = false;
-      if (std::atoi(rex::cvar::GetFlagByName("gtav_native_cube_every").c_str()) > 1) {
-        rex::cvar::SetFlagByName("gtav_native_cube_every", "1");
-        restored = true;
-      }
-      if (!GetBool("gtav_native_tile_penumbra_all")) {
-        SetBool("gtav_native_tile_penumbra_all", true);
-        restored = true;
-      }
-      if (restored)
-        REXLOG_INFO("[native] settings from before version 8: reflections every frame, per-pixel sun tiles on");
     }
 #endif
     if (version < kSettingsVersion) {
