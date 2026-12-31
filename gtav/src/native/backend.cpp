@@ -341,8 +341,9 @@ REXCVAR_DEFINE_INT32(gtav_native_max_anisotropy, 16, "GTAV",
 #define GTAV_HOLD_MAX_DEFAULT 60
 #endif
 REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
-                     "Native renderer (live): longest run of frames --gtav_native_hold_lost_frames repeats before "
-                     "showing live frames (with the draws still compiling missing) until a complete frame");
+                     "Native renderer (live, kept for old settings files): the last complete frame now stays up for "
+                     "as long as a frame lost draws (--gtav_native_hold_lost_frames); it is never replaced by a "
+                     "frame with draws missing");
 // iPhone: with a cold Metal shader cache (first launch, some updates) a pipeline compile takes
 // about a second (MoltenVK + Metal on an A15; 13 mini, 11-27, cache removed: 0.9-1.0 s on average,
 // 3.3 s the longest of the first hundred), so half a second of repeated frame ran out during every
@@ -379,9 +380,8 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_frames, GTAV_HOLD_MAX_DEFAULT, "GTAV",
 #define GTAV_WARM_GATE_ALL_DEFAULT false
 #endif
 REXCVAR_DEFINE_INT32(gtav_native_hold_max_ms, GTAV_HOLD_MAX_MS_DEFAULT, "GTAV",
-                     "Native renderer (live): --gtav_native_hold_lost_frames repeats the last complete frame for "
-                     "at least this long (and --gtav_native_hold_max_frames frames) before frames with draws "
-                     "missing are shown (iPhone); on Android it is the longest a repeat may last (300 ms)");
+                     "Native renderer (live, kept for old settings files): the last complete frame now stays up for "
+                     "as long as a frame lost draws; it is never replaced by a frame with draws missing");
 #if defined(__ANDROID__)
 #define GTAV_HOLD_WAIT_DEFAULT 40.0  // 15 repeated frames x 150 ms froze the phone for 2 s per compile
 #else
@@ -2565,11 +2565,16 @@ struct Backend::Impl {
 
   static constexpr uint64_t kZeroBytes = 16ull << 20;
   std::unique_ptr<RenderBuffer> zero_fill;
+  // Every new target and resolve destination is zeroed in full, whatever its size (28-12): the
+  // old 16 MB cap left bigger targets (32-bit float HDR targets, big mips, arrays) un-zeroed, so
+  // whatever the game never writes (mips it does not resolve into, the rows past the drawn area,
+  // a pass whose draws were skipped) showed recycled memory: white blobs, stripes and blocks in
+  // the middle of a scene. Bigger pictures are copied in bands from the same zero buffer.
   void ZeroTexture(RenderCommandList* list, RenderTexture* texture, RenderFormat format, uint32_t width,
                    uint32_t height, uint32_t mips = 1, uint32_t layers = 1) {
     if (!list || !REXCVAR_GET(gtav_native_zero_new_targets)) return;
     const uint32_t bpt = BytesPerTexel(format);
-    if (!bpt || uint64_t(width) * height * bpt > kZeroBytes) return;
+    if (!bpt) return;
     if (!zero_fill) {
       zero_fill = device->createBuffer(RenderBufferDesc::UploadBuffer(kZeroBytes));
       std::memset(zero_fill->map(), 0, size_t(kZeroBytes));
@@ -2579,8 +2584,25 @@ struct Backend::Impl {
     for (uint32_t l = 0; l < layers; l++)
       for (uint32_t m = 0; m < mips; m++) {
         const uint32_t w = std::max(width >> m, 1u), h = std::max(height >> m, 1u);
-        list->copyTextureRegion(RenderTextureCopyLocation::Subresource(texture, m, l),
-                                RenderTextureCopyLocation::PlacedFootprint(zero_fill.get(), format, w, h, 1, w));
+        const uint64_t row_bytes = uint64_t(w) * bpt;
+        if (row_bytes > kZeroBytes) {  // (not reachable for real target sizes: a row is at most 256 KB)
+          for (uint32_t y = 0; y < h; y++) {
+            const uint32_t part = uint32_t(kZeroBytes / bpt);
+            for (uint32_t x = 0; x < w; x += part)
+              list->copyTextureRegion(RenderTextureCopyLocation::Subresource(texture, m, l),
+                                      RenderTextureCopyLocation::PlacedFootprint(zero_fill.get(), format,
+                                                                                 std::min(part, w - x), 1, 1, std::min(part, w - x)),
+                                      x, y, 0);
+          }
+          continue;
+        }
+        const uint32_t band_rows = uint32_t(std::max<uint64_t>(1, kZeroBytes / row_bytes));
+        for (uint32_t y = 0; y < h; y += band_rows) {
+          const uint32_t rows = std::min(band_rows, h - y);
+          list->copyTextureRegion(RenderTextureCopyLocation::Subresource(texture, m, l),
+                                  RenderTextureCopyLocation::PlacedFootprint(zero_fill.get(), format, w, rows, 1, w), 0,
+                                  y, 0);
+        }
       }
   }
 
@@ -2818,12 +2840,11 @@ struct Backend::Impl {
   // vanishing, the sky going dark). Only compiles longer than the budget still skip.
   // The frame's whole budget. While the last complete frame is being repeated this one is not
   // shown, so it waits longer (--gtav_native_hold_wait_ms): more of its pipelines arrive per frame
-  // and the game does not run on under a frozen picture. Once the repeat is used up frames with
-  // holes are shown live, and waiting 40 ms in each for compiles that take a second only slowed them.
+  // and the game does not run on under a frozen picture. A frame with lost draws is never shown
+  // (28-12, see HoldFront), so there is no "shown live with holes" case any more.
   double PipelineWaitBudget() const {
     const double wait = REXCVAR_GET(gtav_native_pipeline_wait_ms);
     if (held_run) return std::max(wait, REXCVAR_GET(gtav_native_hold_wait_ms));
-    if (hold_spent) return std::min(wait, 5.0);
     return wait;
   }
   bool WaitForJob(const PipelineJob& job) {
@@ -7477,17 +7498,7 @@ struct Backend::Impl {
   std::unique_ptr<RenderTexture> held;
   std::unique_ptr<RenderTextureView> held_view;
   uint32_t held_descriptor = 0, held_width = 0, held_height = 0, held_frames = 0, held_run = 0;
-  bool hold_spent = false;  // the hold ran out during this run of lost frames: live frames until a complete one
   std::chrono::steady_clock::time_point held_since;  // start of this run of repeated frames
-#if defined(__ANDROID__)
-  // A repeat that just ran out of time is not started again at once: the street loses draws on
-  // nearly every frame (pipelines still compiling), and back-to-back holds kept the picture frozen
-  // for most of the time while the frames behind it ran.
-  static constexpr double kHoldCooldownMs = 2000.0;
-#else
-  static constexpr double kHoldCooldownMs = 0.0;
-#endif
-  std::chrono::steady_clock::time_point held_cooldown_until;  // no new repeat before this
   uint32_t shown_with_holes = 0;                     // frames shown with draws missing (the flicker count)
   RenderFormat held_format = RenderFormat::UNKNOWN;
   bool held_valid = false;
@@ -7496,40 +7507,21 @@ struct Backend::Impl {
       held_valid = false;
       return nullptr;
     }
-    // A long run of lost frames (a loading burst, or one pipeline the iPhone's Metal compiler took
-    // 30 s over) shows live frames once the hold is used up, until a complete frame arrives. (It used
-    // to show one live frame and hold again: 60 frozen, 1 live, a frame a second for as long as the
-    // compile took.) Desktops hold for one second.
-    // iPhone (11-27): the repeat lasts at least --gtav_native_hold_max_ms as well, and for as long
-    // as the start-up gate is up (the pipelines of the last runs are compiling) it does not run
-    // out at all: after an install the first sight of the world waits for its pipelines under a
-    // "Preparing shaders" line instead of appearing piece by piece.
+    // Protection against broken frames (28-12): a frame that lost draws (pipelines or shaders
+    // still compiling, a load-sized burst of new textures) is never shown while a complete frame
+    // exists. The last complete frame stays up for as long as the loss lasts, with no frame or
+    // time limit and no cooldown: the frame behind it has holes where the skipped draws are, and
+    // whatever the targets held there (stale content of the pass, a target just created, an
+    // un-zeroed row) came on screen as black tiles, smeared blobs and stripes at scene changes
+    // (leaving the prologue for the street, the start of a mission, a cutscene cut) on every
+    // platform. A held frame is a complete picture; the menu's "Preparing shaders/textures" line
+    // shows while it waits. Only at boot, before the first complete frame, is an incomplete one
+    // shown (there is nothing else to show).
     const auto now = std::chrono::steady_clock::now();
     const double held_ms = held_run ? std::chrono::duration<double, std::milli>(now - held_since).count() : 0;
-    const uint32_t max_frames = uint32_t(std::max(1, REXCVAR_GET(gtav_native_hold_max_frames)));
-    const double max_ms = REXCVAR_GET(gtav_native_hold_max_ms);
-#if defined(__APPLE__) && TARGET_OS_IPHONE
-    // iPhone: at least this long (and frames) while the picture is not shown anyway.
-    const bool limit_reached = held_run >= max_frames && held_ms >= max_ms;
-#else
-    // Elsewhere: at most (whichever limit comes first). On Android the clock is what bounds a
-    // repeat on slow frames: 15 frames of a 20 fps street were 3 s of frozen picture.
-    const bool limit_reached = held_run >= max_frames || (max_ms > 0 && held_ms >= max_ms);
-#endif
-    if (lost && held_valid && !hold_spent && !pipeline_warmer.GateActive()) {
-      if (limit_reached) {
-        hold_spent = true;
-        if (kHoldCooldownMs > 0)
-          held_cooldown_until = now + std::chrono::milliseconds(int64_t(kHoldCooldownMs));
-      } else if (kHoldCooldownMs > 0 && now < held_cooldown_until) {
-        hold_spent = true;  // a repeat ran out of time less than a second ago: show the frame live
-      }
-    }
-    if (held_run && (!lost || hold_spent))
-      REXLOG_INFO("[native] hold over: the last complete frame stayed up for {} frames, {:.0f} ms{}", held_run,
-                  held_ms, hold_spent ? " (frames with draws missing are shown from here)" : "");
-    if (!lost) hold_spent = false;
-    if (lost && held_valid && !hold_spent) {
+    if (held_run && !lost)
+      REXLOG_INFO("[native] hold over: the last complete frame stayed up for {} frames, {:.0f} ms", held_run, held_ms);
+    if (lost && held_valid) {
       if (!held_run++) held_since = now;
       held_new_textures = new_textures;
       if (++held_frames <= 10 || held_frames % 100 == 0)
@@ -7539,8 +7531,7 @@ struct Backend::Impl {
     }
     held_run = 0;
     held_new_textures = 0;
-    // Shown with draws missing (no complete frame yet, or the repeat ran out): it is not kept as
-    // the frame to repeat.
+    // Shown with draws missing (no complete frame yet): it is not kept as the frame to repeat.
     if (lost) return nullptr;
     if (!held || held_width != front.width || held_height != front.height || held_format != front.format) {
       if (held) {

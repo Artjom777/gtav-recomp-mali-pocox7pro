@@ -1382,3 +1382,39 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   sound cut, gaps fixed); memo and hash-ahead (bookkeeping only).
 - Checked here: `g++ -fsyntax-only -std=c++23` for `renderer.cpp` (host).
   Not checked: APK, phone, real fps.
+
+## 12-28: a frame that lost draws is never shown; every new target zeroed in full (protection against broken frames)
+
+- User report 12-28: at the mission that gives Michael (Complications, the garage / dealership) the
+  screen showed a broken frame (almost black with a large grainy white blob and vertical stripes,
+  76 fps shown), "the same as earlier when going out to the street"; asks for protection so that
+  it cannot happen anywhere again. No phone log and no reproduction here (the picture is not in
+  the workspace): the cause is not confirmed. Both reports fall in the same class: a scene change
+  (leaving the interior for the street, the start of a mission, a cutscene cut) loads new
+  pipelines, shaders and textures, frames lose draws, and an incomplete frame reaches the screen
+  or a target that the game never wrote shows recycled memory.
+- `backend.cpp` `HoldFront`: a frame with lost draws (pipelines / shaders still compiling, a
+  load-sized burst of new textures) is now never shown while a complete frame exists. The last
+  complete frame stays up for as long as the loss lasts: the hold no longer gives up after 15
+  frames / 150 ms on Android (with a 2 s cooldown) or after its frame count on desktop, and the
+  "frames with draws missing are shown from here" path is gone (`hold_spent` and the cooldown
+  removed). A held frame is a complete picture; the menu's "Preparing shaders/textures" line
+  shows while it waits, and the frames behind it still wait `gtav_native_hold_wait_ms` (40 ms) for
+  their pipelines. Only before the first complete frame (boot, loading screen) is an incomplete
+  one shown. The old hold limit cvars stay defined for old settings files and no longer end a
+  hold. Log: `hold over: the last complete frame stayed up for N frames, M ms`.
+- `backend.cpp` `ZeroTexture`: new render targets and resolve destinations are zeroed in full at
+  every size. The old `kZeroBytes` (16 MB) skip left bigger targets un-zeroed (32-bit float HDR
+  targets, large mips, arrays): whatever the game never writes (mips it does not resolve into, the
+  rows past the drawn area, a pass whose draws were skipped) showed recycled memory as bright
+  blobs, stripes and blocks in the middle of a scene. Targets larger than the zero buffer are now
+  copied in row bands from the same zero buffer (buffer-to-image copies with a destination row
+  offset), also for wide rows. No cap, no change to what is drawn.
+- Not changed: render scale 1.5, frame generation on by default (ZeroFG x2, full size, x2/x3/x4),
+  record workers 2, presets, menu, sound, the game's graphics and shaders. No feature is cut: the
+  hold only replaces an incomplete frame with the last complete one.
+- Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` with `GTAV_MENU_PHONE=1
+  GTAV_HAVE_ZEROFG=1` (host headers, stub for the dxc-generated `native_blit_shaders.h`), rc=0.
+  Not checked: APK build, phone, whether the 12-28 picture disappears; a new phone log has to
+  confirm the cause (`hold over`, `frame ... lost draws`, and whether the blob stays with frame
+  generation off / engine Blend).
