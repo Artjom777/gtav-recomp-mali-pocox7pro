@@ -166,14 +166,14 @@ static void PinToCores(const std::vector<int>& cpus) {
 // The measured CPU layout (device_plan): the performance cores without the prime one (the game's
 // main thread gets that), or all performance cores when there is only the prime core.
 static void PinToBigCores() {
-  const auto& t = cpuplan::Current();
+  const auto& t = gtav::native::cpuplan::Current();
   PinToCores(!t.middle_cpus.empty() ? t.middle_cpus : t.big_cpus);
 }
 // The record workers (--gtav_native_record_worker_cores): 0 with the render thread on the big
 // cores, 1 on the little ones, 2 wherever the scheduler puts them.
 static void PinToCores(int where) {
   if (where == 0) return PinToBigCores();
-  if (where == 1) return PinToCores(cpuplan::Current().little_cpus);
+  if (where == 1) return PinToCores(gtav::native::cpuplan::Current().little_cpus);
 }
 #else
 static void PinToBigCores() {}

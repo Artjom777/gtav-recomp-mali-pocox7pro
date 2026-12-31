@@ -1525,3 +1525,13 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   2: 3/3/4/5; 8-core 2+6@2000 -> 7.84 tier 1: 0/2/4/4; 8-core 1.5 GHz -> 7.80 tier 1: 0/2/4/4.
   Checks: `device_plan.cpp` test rc=0; syntax host rc=0 (`backend.cpp`, `renderer.cpp`,
   `shader_compiler.cpp`, `android_threads.cpp`); Android `menu.cpp` only known `rex/chrono`.
+
+## 12-31 (4)
+
+- Build fix: `renderer.cpp` `PinToBigCores` and `PinToCores(int)` are at global scope and
+  called `cpuplan::Current()` unqualified, so the Android build failed (`use of undeclared
+  identifier 'cpuplan'`). Both now use `gtav::native::cpuplan::Current()`. Checked with the
+  NDK r29 clang (`--target=aarch64-linux-android30 -std=c++23 -D__ANDROID__ -fsyntax-only`):
+  `device_plan.cpp`, `android_threads.cpp`, `menu.cpp`, `shader_compiler.cpp`, `renderer.cpp`,
+  `backend.cpp`, `write_watch.cpp`, `deferred_list.cpp`, `textures.cpp`, `controls.cpp`,
+  `d3d_hooks.cpp` have no errors.
