@@ -2,14 +2,19 @@
 //
 // The algorithm: read the max clock of every online CPU, group cores with the same clock into
 // clusters (a drop of more than 5% starts a new, slower cluster), call the slowest cluster the
-// efficiency (little) cores and the rest the performance (big) cores. From that:
+// efficiency (little) cores and the rest the performance (big) cores. Any core count works
+// (4, 6, 8, 10 or more cores; any number of clusters). From the measured layout:
+//   - power: estimated CPU strength = big-core GHz + 0.4 x little-core GHz (a small core does
+//     about 40% of the work of a big core per clock). This checks how powerful the phone is,
+//     not just how many cores it has: tier low < 7, mid 7-12, high >= 12.
 //   - record workers: the parallel draw recording needs spare big cores. Two big cores stay with
-//     the game's main and render threads, one more for each worker (cap 3). Phones with fewer
-//     than three big cores (or low total capacity) record on the render thread alone.
+//     the game's main and render threads, one more for each worker (cap 3), and never more than
+//     cores - 3. Low-power phones (power < 8) record on the render thread alone.
 //   - hash threads: one per little core minus one (the renderer keeps a core free for its own
-//     hashing), 1 to 4.
-//   - pipeline and shader compilers: on the little cluster (one per little core, 3 to 6).
-// A phone whose clocks are not readable falls back to a homogeneous plan from its core count.
+//     hashing), 1 to 4; the tier caps it (mid 2, low 1).
+//   - pipeline and shader compilers: on the little cluster (one per little core, 2 to 6).
+// A phone whose clocks are not readable falls back to a homogeneous plan from its core count
+// (assumed 1.8 GHz per core for the power estimate).
 #include "device_plan.h"
 
 #include <algorithm>
@@ -133,6 +138,7 @@ Topology DetectTopology(const std::string& root) {
     t.max_khz = t.min_khz = 0;
     t.homogeneous = true;
     t.score = double(t.cores);
+    t.power = double(t.cores) * 1.17;  // assumed 1.8 GHz per core, 0.65 weight (as homogeneous)
     t.layout = std::to_string(t.cores) + "c";
     for (int i = 0; i < t.cores; i++) (i < t.cores / 2 ? t.little_cpus : t.big_cpus).push_back(i);
     t.prime_cpu = t.cores - 1;
@@ -198,39 +204,59 @@ Topology DetectTopology(const std::string& root) {
   std::sort(t.big_cpus.begin(), t.big_cpus.end());
   std::sort(t.middle_cpus.begin(), t.middle_cpus.end());
   std::sort(t.little_cpus.begin(), t.little_cpus.end());
+
+  // Estimated absolute CPU power (GHz-weighted): a small core does about 40% of a big core's
+  // work per clock; cores of unknown class (homogeneous) count 65%.
+  auto sum_ghz = [](const std::vector<int>& cpus, const std::vector<std::pair<int, uint64_t>>& all) {
+    double sum = 0;
+    for (int cpu : cpus)
+      for (auto& [id, khz] : all)
+        if (id == cpu) sum += double(khz) / 1e6;
+    return sum;
+  };
+  const double big_ghz = sum_ghz(t.big_cpus, cores);
+  const double little_ghz = sum_ghz(t.little_cpus, cores);
+  t.power = t.homogeneous ? 0.65 * (big_ghz + little_ghz) : big_ghz + 0.4 * little_ghz;
   return t;
 }
 
 Plan Compute(const Topology& t) {
   Plan p;
   const int cores = std::max(1, t.cores);
-  const double score = t.score > 0 ? t.score : double(cores);
+  // Power estimate: from the topology when it was measured, else derived from the core count.
+  p.power = t.power > 0 ? t.power : double(cores) * 1.8;
+  p.tier = p.power >= 12.0 ? 2 : p.power >= 7.0 ? 1 : 0;
   p.async_pipelines = true;
-  p.shader_workers = std::max(2, cores / 2);
+  p.shader_workers = std::clamp(cores / 2, 2, 8);
   if (cores < 4) {
     p.record_workers = 0;
     p.hash_threads = 0;
     p.pipeline_workers = std::max(1, cores / 2);
     return p;
   }
-  if (t.homogeneous) {
-    // Every core is the same speed: the game's threads share them all, so workers are only added
-    // on phones with enough cores and capacity.
-    p.record_workers = cores >= 8 ? 2 : cores >= 6 ? 1 : 0;
-    if (score < 4.0) p.record_workers = 0;
-    p.hash_threads = std::clamp(cores / 2 - 1, 1, 3);
-    p.pipeline_workers = std::clamp(cores / 2, 3, 6);
-  } else {
-    // Two big cores stay with the game's main and render threads; every big core beyond them
-    // records a chunk of the frame in parallel (up to three).
-    const int big = int(t.big_cpus.size());
-    p.record_workers = (big >= 3 && score >= 4.0) ? std::clamp(big - 2, 0, 3) : 0;
-    // One hash worker per little core minus one (1 to 4).
-    p.hash_threads = std::clamp(int(t.little_cpus.size()) - 1, 1, 4);
-    p.pipeline_workers = std::clamp(int(t.little_cpus.size()), 3, 6);
+  // The big-cores list holds every core when the phone is homogeneous (upper half), so the same
+  // formulas work for any core count and any number of clusters.
+  const int fast = int(t.big_cpus.size()) > 0 ? int(t.big_cpus.size()) : cores / 2;
+  const int slow = std::max(1, cores - fast);
+  // Two big cores stay with the game's main and render threads; every big core beyond them
+  // records a chunk of the frame in parallel (up to three, and never more than cores - 3).
+  p.record_workers = std::clamp(fast - 2, 0, 3);
+  p.record_workers = std::min(p.record_workers, std::max(0, cores - 3));
+  if (p.power < 8.0) p.record_workers = 0;
+  // One hash worker per little core minus one (1 to 4).
+  p.hash_threads = std::clamp(slow - 1, 1, 4);
+  p.pipeline_workers = std::clamp(std::min(slow, cores - 2), 2, 6);
+  // The power tier caps the distribution of weaker phones.
+  if (p.tier == 1) {
+    p.record_workers = std::min(p.record_workers, 2);
+    p.hash_threads = std::min(p.hash_threads, 2);
+    p.pipeline_workers = std::min(p.pipeline_workers, 4);
+  } else if (p.tier == 0) {
+    p.record_workers = 0;
+    p.hash_threads = 1;
+    p.pipeline_workers = std::min(p.pipeline_workers, 3);
+    p.shader_workers = std::min(p.shader_workers, 2);
   }
-  if (cores < 6) p.record_workers = 0;
-  if (score < 3.0) p.hash_threads = std::min(p.hash_threads, 1);
   return p;
 }
 

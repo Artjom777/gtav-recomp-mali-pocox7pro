@@ -16,7 +16,8 @@ struct Topology {
   int cores = 0;                  // online CPUs seen
   uint64_t max_khz = 0;           // clock of the fastest core
   uint64_t min_khz = 0;           // clock of the slowest core
-  double score = 0.0;             // total capacity in fastest-core units
+  double score = 0.0;             // total capacity in fastest-core units (relative)
+  double power = 0.0;             // estimated absolute CPU power: big-core GHz + 0.4 x little-core GHz
   bool homogeneous = false;       // one clock for every core (or clocks not readable)
   int prime_cpu = -1;             // the fastest core (last CPU id on a tie)
   std::vector<int> big_cpus;      // performance cluster(s), the prime core included
@@ -26,6 +27,8 @@ struct Topology {
 };
 
 struct Plan {
+  double power = 0.0;        // the power estimate the plan is based on
+  int tier = 0;              // 0 low, 1 mid, 2 high (from power)
   int record_workers = 0;    // threads that finish the frame's draws (gtav_native_record_workers)
   int hash_threads = 0;      // workers that hash guest data ahead (gtav_native_hash_threads)
   int pipeline_workers = 0;  // background Vulkan pipeline compilers

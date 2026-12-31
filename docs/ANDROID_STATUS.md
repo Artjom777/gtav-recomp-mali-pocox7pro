@@ -1511,3 +1511,17 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   8-core -> 2/3/4. Host syntax checks: `device_plan.cpp` (with test) rc=0, `android_threads.cpp`
   rc=0, `backend.cpp`, `renderer.cpp`, `menu.cpp`, `shader_compiler.cpp` rc=0 (host); Android
   `menu.cpp` check shows only the known `rex/chrono` header conflict. Not checked: APK, phone.
+- Follow-up (same day, asked: support not only 8-core phones and check how powerful they are):
+  any core count and any number of clusters now use the same formulas (4, 6, 8, 10, more; fast
+  cores = big cores or upper half when homogeneous, slow = the rest). Added an absolute power
+  estimate: big-core GHz + 0.4 x little-core GHz (homogeneous cores count 0.65 each; unreadable
+  clocks assume 1.8 GHz and 0.65). Tiers: low < 7, mid 7-12, high >= 12. Low phones get no
+  record workers, 1 hash thread, at most 3 pipeline workers and 2 shader workers; mid phones cap
+  at 2 record workers, 2 hash threads and 4 pipeline workers; high phones are uncapped. Record
+  workers also require power >= 8 and never exceed cores - 3. Log now prints `power 15.6 GHz
+  (tier 2)`. Synthetic sysfs test: POCO 1+3+4@3250 -> power 15.61 tier 2: 2/3/4/4; S23 FE
+  1+3+4@2800 -> 13.27 tier 2: 2/3/4/4; 8-core 4+4@2400 -> 12.48 tier 2: 2/3/4/4; 6-core 2+4@2600
+  -> 8.08 tier 1: 0/2/4/3; 4-core 4@3000 -> 7.80 tier 1: 0/1/2/2; 10-core 2+4+4@3000 -> 18.48 tier
+  2: 3/3/4/5; 8-core 2+6@2000 -> 7.84 tier 1: 0/2/4/4; 8-core 1.5 GHz -> 7.80 tier 1: 0/2/4/4.
+  Checks: `device_plan.cpp` test rc=0; syntax host rc=0 (`backend.cpp`, `renderer.cpp`,
+  `shader_compiler.cpp`, `android_threads.cpp`); Android `menu.cpp` only known `rex/chrono`.
