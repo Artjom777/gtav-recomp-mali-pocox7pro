@@ -6,6 +6,7 @@
 #include "touch_controls.h"
 #include "controls.h"
 #include "../bug_report.h"
+#include "gpu_profile.h"
 #include "shader_compiler.h"
 
 #include "paths.h"
@@ -25,6 +26,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
@@ -97,13 +99,29 @@ std::filesystem::path SettingsPath() { return ExeDir() / "gtav_settings.ini"; }
 // and flow strength, version 5 the frame generation engine (their cvar defaults already apply when
 // an older file lacks them), version 6 was a wrong Android default change (render scale 1.0,
 // frame generation off) and version 7 puts the asked Android defaults back (render scale 1.5,
-// frame generation on, "Max performance").
-constexpr int kSettingsVersion = 7;
+// frame generation on, "Max performance"). Version 8 (31-12) makes the performance settings
+// follow the detected device (ApplyAutoPerformance).
+constexpr int kSettingsVersion = 8;
+
+#if defined(__ANDROID__)
+// Dynamic settings (31-12, asked: "settings that are dynamic for the device, the highest fps by
+// default"): the performance knobs are picked from the detected device (GPU profile + CPU cores)
+// instead of one fixed phone, so every phone starts at the fastest safe setup. No graphics
+// setting, resolution, frame generation, sun shadow or reflection setting is touched here.
+std::string AutoDeviceId() {
+  const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  return fmt::format("{}-{}c", gpu::Current().id, cores);
+}
+void ApplyAutoPerformance(const char* why);  // defined after SetBool / kFastGpuLag below
+#endif
 
 void SaveSettings() {
   std::ofstream out(SettingsPath());
   out << "# GTA V native renderer settings (Esc menu). name=value, applied over the command line.\n";
   out << "settings_version=" << kSettingsVersion << '\n';
+#if defined(__ANDROID__)
+  out << "auto_device=" << AutoDeviceId() << '\n';
+#endif
   for (const char* name : kSettings) out << name << '=' << rex::cvar::GetFlagByName(name) << '\n';
 }
 
@@ -167,6 +185,28 @@ void SetBool(const char* name, bool value) { rex::cvar::SetFlagByName(name, valu
 // around, 10-29) and no worse than 6 in a headless flicker-catch A/B; not yet checked driving.
 constexpr const char* kSafeGpuLag = "6";
 constexpr const char* kFastGpuLag = "4";
+
+#if defined(__ANDROID__)
+void ApplyAutoPerformance(const char* why) {
+  const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+  const auto& p = gpu::Current();
+  // Record workers cut the recording time on the big cores (measured on an S23 FE of the same
+  // class); only phones with spare big cores get them. 8+ cores: 2 (the POCO X7 Pro default), 6-7:
+  // 1, fewer: 0 (the small cores are the game's own). Hash threads: no write watch on Android, the
+  // hashing runs on the little cores: 3 on 8+ cores, 2 on 6-7, 1 below.
+  const int workers = cores >= 8 ? 2 : cores >= 6 ? 1 : 0;
+  const int hash_threads = cores >= 8 ? 3 : cores >= 6 ? 2 : 1;
+  rex::cvar::SetFlagByName("gtav_native_record_workers", std::to_string(workers));
+  rex::cvar::SetFlagByName("gtav_native_hash_threads", std::to_string(hash_threads));
+  // Phones compile a new pipeline in ~150 ms: build them in the background (the draw is skipped
+  // and the held frame keeps the picture complete, see HoldFront), and let the emulated GPU
+  // trail the game by the fast 4 ms.
+  SetBool("gtav_native_async_pipelines", true);
+  rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", kFastGpuLag);
+  REXLOG_INFO("[native] auto performance ({}): device {} ({}) cores {} -> record threads {}, hash threads {}",
+              why, AutoDeviceId(), gpu::FamilyName(p.family), cores, workers, hash_threads);
+}
+#endif
 
 void ApplyPreset(bool best) {
 #if GTAV_MENU_PHONE
@@ -781,7 +821,9 @@ void LoadSettings() {
     return;
   }
   std::ifstream in(SettingsPath());
+  const bool had_file = static_cast<bool>(in);
   int version = 0;
+  std::string auto_device;  // device the saved performance settings were picked for
   if (in) {
     std::string line;
     while (std::getline(in, line)) {
@@ -791,6 +833,10 @@ void LoadSettings() {
       std::string name = line.substr(0, eq), value = line.substr(eq + 1);
       if (name == "settings_version") {
         version = std::atoi(value.c_str());
+        continue;
+      }
+      if (name == "auto_device") {
+        auto_device = value;
         continue;
       }
       if (std::find_if(std::begin(kSettings), std::end(kSettings), [&](const char* s) { return name == s; }) ==
@@ -828,10 +874,20 @@ void LoadSettings() {
       REXLOG_INFO("[native] settings from before version 7: 1920x1080, frame generation on, Max performance preset");
     }
 #endif
-    if (version < kSettingsVersion) {
-      in.close();
-      SaveSettings();
-    }
+  }
+  bool save = had_file && version < kSettingsVersion;
+#if defined(__ANDROID__)
+  // Dynamic per-device settings (31-12): performance knobs are chosen from the detected device
+  // on the first start, after a settings version change and whenever the device changes.
+  if (!had_file || version < kSettingsVersion || auto_device != AutoDeviceId()) {
+    ApplyAutoPerformance(!had_file ? "first start" : version < kSettingsVersion ? "new settings version"
+                                                                                  : "device changed");
+    save = true;
+  }
+#endif
+  if (save) {
+    if (in.is_open()) in.close();
+    SaveSettings();
   }
   LogEffectiveSettings(false);
 }

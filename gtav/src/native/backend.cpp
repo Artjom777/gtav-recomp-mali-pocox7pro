@@ -383,7 +383,11 @@ REXCVAR_DEFINE_INT32(gtav_native_hold_max_ms, GTAV_HOLD_MAX_MS_DEFAULT, "GTAV",
                      "Native renderer (live, kept for old settings files): the last complete frame now stays up for "
                      "as long as a frame lost draws; it is never replaced by a frame with draws missing");
 #if defined(__ANDROID__)
-#define GTAV_HOLD_WAIT_DEFAULT 40.0  // 15 repeated frames x 150 ms froze the phone for 2 s per compile
+// Android (31-12, fps): while the last complete frame is repeated the frame is not shown, so
+// waiting for pipelines only stalls the renderer and lowers the fps (40 ms per frame = 25 fps).
+// 0: no wait while held; the background compile finishes sooner in wall time and the picture
+// comes back sooner, and the game keeps its frame rate.
+#define GTAV_HOLD_WAIT_DEFAULT 0.0
 #else
 #define GTAV_HOLD_WAIT_DEFAULT 150.0
 #endif
@@ -438,9 +442,11 @@ REXCVAR_DEFINE_BOOL(gtav_native_hold_lost_frames, true, "GTAV",
                     "compiling");
 #if defined(__ANDROID__)
 // In the city textures stream in a few at a time on almost every frame. Holding the picture for
-// them was a frozen frame every second while driving; only a load-sized burst (the first street
-// frame decoded 392) holds the frame on the phone.
-#define GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT 32
+// them was a frozen frame every second while driving (12-22 report), and holding for a
+// load-sized burst too froze the picture each time the loss lasted (31-12, fps report). New
+// textures are complete when their draws run and every new target is zeroed, so on Android the
+// frame is never held for textures: 0.
+#define GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT 0
 #else
 #define GTAV_HOLD_NEW_TEXTURES_MIN_DEFAULT 1
 #endif
@@ -2844,7 +2850,9 @@ struct Backend::Impl {
   // (28-12, see HoldFront), so there is no "shown live with holes" case any more.
   double PipelineWaitBudget() const {
     const double wait = REXCVAR_GET(gtav_native_pipeline_wait_ms);
-    if (held_run) return std::max(wait, REXCVAR_GET(gtav_native_hold_wait_ms));
+    // While the last complete frame is repeated the frame is not shown: waiting for its pipelines
+    // only stalls the renderer and lowers the fps (31-12: Android waits 0 ms while held).
+    if (held_run) return REXCVAR_GET(gtav_native_hold_wait_ms);
     return wait;
   }
   bool WaitForJob(const PipelineJob& job) {
@@ -8171,8 +8179,8 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
   // New textures hold the frame only when a load-sized burst arrives (--gtav_native_hold_new_textures_min).
   // A few streamed textures a frame are normal in the city; holding for them froze the picture over
   // and over while the fps counter kept changing (12-22 city mission report).
-  const bool hold_new_textures =
-      s.new_textures > 0 && s.new_textures >= uint32_t(std::max(1, REXCVAR_GET(gtav_native_hold_new_textures_min)));
+  const int hold_textures_min = REXCVAR_GET(gtav_native_hold_new_textures_min);
+  const bool hold_new_textures = hold_textures_min > 0 && s.new_textures >= uint32_t(hold_textures_min);
   const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps || hold_new_textures;
   if (lost)
     REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready, "

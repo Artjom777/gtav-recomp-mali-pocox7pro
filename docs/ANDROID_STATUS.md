@@ -1418,3 +1418,31 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   Not checked: APK build, phone, whether the 12-28 picture disappears; a new phone log has to
   confirm the cause (`hold over`, `frame ... lost draws`, and whether the blob stays with frame
   generation off / engine Blend).
+
+## 12-31: fps after the 12-28 hold; settings follow the device automatically (highest fps by default)
+
+- User report 31-12: fps dropped a lot after 12-28; asks to fix it and to make the settings
+  dynamic per device automatically, with the highest fps by default through automatic detection
+  of what is most effective.
+- `backend.cpp` (fps): the unbounded hold itself is kept (a frame that lost draws is still never
+  shown), but holding no longer costs frame time. While the last complete frame is repeated
+  `PipelineWaitBudget` now uses `gtav_native_hold_wait_ms` alone instead of the larger of it and
+  `gtav_native_pipeline_wait_ms`; on Android that is 0 ms, so a held frame does not wait for its
+  pipelines (40 ms per frame = 25 fps cap while a compile lasted). The background compile goes on
+  and finishes sooner in wall time, the picture returns sooner and the game frame rate holds.
+  `gtav_native_hold_new_textures_min` default on Android is now 0 (never hold for new textures):
+  new textures are complete when their draws run and every new target is zeroed, so the hold is
+  only for real lost draws (skipped draws = holes). This removes the repeated frozen picture
+  while the city streams textures, which was the visible fps loss.
+- `menu.cpp` (dynamic settings, Android): settings version 8. `ApplyAutoPerformance` picks the
+  performance knobs from the detected device (`gpu::Current()` profile + CPU cores from
+  `hardware_concurrency`): record workers (2 on 8+ cores, 1 on 6-7, 0 below), hash threads (3 / 2
+  / 1), background pipeline compile on, GPU lag 4 ms. It runs on the first start, after a
+  settings version change and whenever the device id (`auto_device=<profile>-<cores>c`, saved in
+  gtav_settings.ini) changes. Graphics are not touched: render scale 1.5, frame generation on
+  (ZeroFG x2, full size, x2/x3/x4), per-pixel sun shadows, reflections every frame, presets,
+  menu and sound are as before. Log: `auto performance (...): device ... cores ... -> record
+  threads N, hash threads M`.
+- Defaults on the POCO X7 Pro stay the agreed ones (scale 1.5, frame gen on, record workers 2,
+  Max performance). Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` and `menu.cpp`
+  (host). Not checked: APK, phone, real fps.
