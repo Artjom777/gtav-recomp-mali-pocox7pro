@@ -1535,3 +1535,30 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   `device_plan.cpp`, `android_threads.cpp`, `menu.cpp`, `shader_compiler.cpp`, `renderer.cpp`,
   `backend.cpp`, `write_watch.cpp`, `deferred_list.cpp`, `textures.cpp`, `controls.cpp`,
   `d3d_hooks.cpp` have no errors.
+
+## 12-31 (5)
+
+- User report: fps is worse with the device_plan algorithm; asked to improve the algorithm
+  (returning the scripted table stays forbidden). On a `1+3+4@3250` phone (POCO X7 Pro) the
+  algorithm already gives the same static numbers as the old table (`2/3/4/4`); the static plan
+  cannot be the cause of a lower fps, so the plan now also has an adaptive part that measures the
+  frame on the phone itself:
+  - `device_plan.h/.cpp`: new `Plan::record_workers_max` = the plan baseline plus one spare fast
+    core (`min(fast - 1, cores - 3)`, still capped by the tier: 3 high, 2 mid, and equal to the
+    baseline on the low tier and whenever the baseline already reaches the cap). POCO X7 Pro:
+    baseline 2, max 3; low-power 8-core 1.5 GHz: 0/0; mid 6-core: 2/2.
+  - `renderer.cpp` `TuneRecordWorkers` (render thread, once per 300 presented frames): compares
+    the record thread's time with the measured frame interval (present to present). While
+    recording takes 60% or more of the frame and the plan allows more, one more record worker is
+    added (`record workers 2 -> 3: recording X ms of a Y ms frame`); when recording falls to 35%
+    or less (the GPU or the game's own threads set the frame, so the extra worker only takes a
+    core from the game) it goes back toward the plan baseline, never below it. The 35-60% gap is
+    hysteresis, so no change back and forth. Only Android; the log line is
+    `record workers 4 -> 3: ... (plan 2, max 3)`. No graphics setting, resolution, frame
+    generation, preset or menu item is touched; the saved baseline stays the plan's value.
+  - `menu.cpp`: the auto performance log now prints `record threads 2/3 (adaptive top)`.
+  - Checks here: NDK r29 clang `--target=aarch64-linux-android30 -std=c++23 -fsyntax-only
+    -D__ANDROID__ -DGTAV_GAME_DLL=1 -DGTAV_MENU_PHONE=1 -DGTAV_HAVE_ZEROFG=1` on `device_plan.cpp`,
+    `renderer.cpp`, `menu.cpp`: rc=0. Host test of `Compute`: POCO 1+3+4@3250 -> 2/3 (max 3);
+    8-core 4+4@2400 -> 2/3; 6-core 2+4@2600 -> 2/2; 8-core 1.5 GHz -> 0/0; 10-core 2+4+4@3000
+    -> 3/3. Not checked: APK, phone, real fps.

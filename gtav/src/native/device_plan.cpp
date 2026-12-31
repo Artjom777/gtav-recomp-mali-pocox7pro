@@ -9,7 +9,9 @@
 //     not just how many cores it has: tier low < 7, mid 7-12, high >= 12.
 //   - record workers: the parallel draw recording needs spare big cores. Two big cores stay with
 //     the game's main and render threads, one more for each worker (cap 3), and never more than
-//     cores - 3. Low-power phones (power < 8) record on the render thread alone.
+//     cores - 3. Low-power phones (power < 8) record on the render thread alone. One further
+//     spare fast core is offered as record_workers_max: the renderer adds it only while the run
+//     shows that recording sets the frame, and takes it away when it does not.
 //   - hash threads: one per little core minus one (the renderer keeps a core free for its own
 //     hashing), 1 to 4; the tier caps it (mid 2, low 1).
 //   - pipeline and shader compilers: on the little cluster (one per little core, 2 to 6).
@@ -230,6 +232,7 @@ Plan Compute(const Topology& t) {
   p.shader_workers = std::clamp(cores / 2, 2, 8);
   if (cores < 4) {
     p.record_workers = 0;
+    p.record_workers_max = 0;
     p.hash_threads = 0;
     p.pipeline_workers = std::max(1, cores / 2);
     return p;
@@ -256,6 +259,18 @@ Plan Compute(const Topology& t) {
     p.hash_threads = 1;
     p.pipeline_workers = std::min(p.pipeline_workers, 3);
     p.shader_workers = std::min(p.shader_workers, 2);
+  }
+  // The frame's recording is what sets the frame on most phones (35-43 ms of a 20-30 fps frame on
+  // the POCO X7 Pro, measured 12-22). The baseline above always stays; one more fast core beyond
+  // the main thread and the record thread can join the recording when the run itself shows that
+  // recording is the limit (renderer.cpp TuneRecordWorkers measures record ms against the frame
+  // interval and gives the core back to the game when it is not). Phones of the low tier and
+  // phones whose recording already uses every capped worker get no extra (max == baseline).
+  p.record_workers_max = p.record_workers;
+  if (p.record_workers > 0 && p.tier > 0) {
+    const int spare = std::min(std::clamp(fast - 1, 0, 3), std::max(0, cores - 3));
+    const int cap = p.tier == 1 ? 2 : 3;
+    p.record_workers_max = std::max(p.record_workers, std::min(spare, cap));
   }
   return p;
 }

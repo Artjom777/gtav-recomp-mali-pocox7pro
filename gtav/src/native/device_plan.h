@@ -30,6 +30,7 @@ struct Plan {
   double power = 0.0;        // the power estimate the plan is based on
   int tier = 0;              // 0 low, 1 mid, 2 high (from power)
   int record_workers = 0;    // threads that finish the frame's draws (gtav_native_record_workers)
+  int record_workers_max = 0;  // most the renderer may give the recording when it sets the frame
   int hash_threads = 0;      // workers that hash guest data ahead (gtav_native_hash_threads)
   int pipeline_workers = 0;  // background Vulkan pipeline compilers
   int shader_workers = 0;    // background shader translators
@@ -41,6 +42,9 @@ struct Plan {
 Topology DetectTopology(const std::string& root = "/");
 
 // The distribution algorithm (pure; used by Compute on the measured topology and by tests).
+// record_workers is the baseline the phone always gets; record_workers_max is the spare fast
+// cores the renderer may add one by one while the run shows that recording sets the frame
+// (renderer.cpp TuneRecordWorkers). Never below record_workers, never above the tier cap.
 Plan Compute(const Topology& t);
 
 // Topology and plan of this process (detected once).

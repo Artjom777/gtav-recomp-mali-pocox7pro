@@ -2098,6 +2098,9 @@ class Renderer {
 #endif
     double interval = last_present_.time_since_epoch().count() ? ms(present_end - last_present_) : 0;
     last_present_ = present_end;
+    // Frame interval of this window, for TuneRecordWorkers (the share of the frame the record
+    // thread spends recording). A gap over 500 ms is a resume or a load screen, not a frame.
+    if (interval > 0.0 && interval < 500.0) timing_.interval_sum += interval, timing_.interval_n++;
     // (the warm-up's compiles count too: after an install the cache was otherwise saved only once
     // the frame itself had compiled something)
     if (backend_ok_) MaybeSavePipelineCache(backend_.LastStats().pipelines_created + backend_.TakeWarmCompiled());
@@ -2240,6 +2243,33 @@ class Renderer {
     }
   }
 
+  // Adaptive record workers (31-12, asked: the performance distribution by algorithm, not by
+  // script, and higher fps): device_plan gives the baseline that every phone of its measured
+  // class gets. The run then checks itself: while the record thread spends 60% or more of the
+  // frame interval recording draws and the plan has a spare fast core (record_workers_max), one
+  // more worker joins the recording; when the recording falls to 35% or less of the frame (the
+  // GPU or the game's own threads set the frame, so the extra worker only takes a core from the
+  // game) it goes back. Never below the plan's baseline, so the agreed defaults stay. The gap
+  // between 35% and 60% is hysteresis: no change back and forth.
+  void TuneRecordWorkers() {
+#if defined(__ANDROID__)
+    const auto& plan = gtav::native::cpuplan::CurrentPlan();
+    if (plan.record_workers_max <= plan.record_workers) return;
+    if (timing_.n < 60 || timing_.interval_n < 60) return;
+    const double frame = timing_.interval_sum / timing_.interval_n;
+    const double record = timing_.record_sum / timing_.n;
+    if (frame <= 0.0) return;
+    const int cur = REXCVAR_GET(gtav_native_record_workers);
+    int want = cur;
+    if (record >= 0.60 * frame && cur < plan.record_workers_max) want = cur + 1;
+    else if (record <= 0.35 * frame && cur > plan.record_workers) want = cur - 1;
+    if (want == cur) return;
+    rex::cvar::SetFlagByName("gtav_native_record_workers", std::to_string(want));
+    REXLOG_INFO("[native] record workers {} -> {}: recording {:.1f} ms of a {:.1f} ms frame (plan {}, max {})", cur,
+                want, record, frame, plan.record_workers, plan.record_workers_max);
+#endif
+  }
+
   void ThreadMain() {
     NameThread("gtav-record");
     PinToBigCores();
@@ -2319,6 +2349,7 @@ class Renderer {
         }
         plume::g_statRenderPasses = 0, plume::g_statBarriers = 0, plume::g_statLoadClears = 0;
         plume::g_statClearsInPass = 0, plume::g_statClearsPartial = 0;
+        TuneRecordWorkers();
         timing_ = {};
       }
     }
@@ -2459,6 +2490,8 @@ class Renderer {
   struct Timing {  // render thread, per 300 presented frames
     double record_sum = 0, record_max = 0, gpu_sum = 0, gpu_max = 0;
     double gpu_frame_sum = 0, gpu_gap_sum = 0;
+    double interval_sum = 0;  // present-to-present ms, for TuneRecordWorkers
+    uint32_t interval_n = 0;
     uint32_t gpu_frames = 0;
     double acquire_sum = 0, submit_sum = 0, present_sum = 0, idle_sum = 0;
     double replay_wait_sum = 0;  // --gtav_native_record_thread: the render thread waited for the replay

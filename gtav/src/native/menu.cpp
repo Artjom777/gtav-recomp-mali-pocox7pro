@@ -228,11 +228,11 @@ void ApplyAutoPerformance(const char* why) {
   SetBool("gtav_native_async_pipelines", plan.async_pipelines);
   rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", kFastGpuLag);
   REXLOG_INFO("[native] auto performance ({}): device {} ({}) cpu [{}] cores {} big {} little {} prime {} "
-              "power {:.1f} GHz (tier {}) -> record threads {}, hash threads {}, pipeline workers {}, "
-              "shader workers {}",
+              "power {:.1f} GHz (tier {}) -> record threads {}/{} (adaptive top), hash threads {}, "
+              "pipeline workers {}, shader workers {}",
               why, AutoDeviceId(), gpu::FamilyName(p.family), t.layout, t.cores, t.big_cpus.size(),
               t.little_cpus.size(), t.prime_cpu, plan.power, plan.tier, plan.record_workers,
-              plan.hash_threads, plan.pipeline_workers, plan.shader_workers);
+              plan.record_workers_max, plan.hash_threads, plan.pipeline_workers, plan.shader_workers);
 }
 #endif
 
