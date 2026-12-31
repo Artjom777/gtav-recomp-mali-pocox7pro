@@ -3,6 +3,10 @@
 // used to show up under the guest D3D thread's name ("XThread...").
 #pragma once
 
+#if defined(__ANDROID__)
+#include "device_plan.h"
+#endif
+
 #if defined(_WIN32)
 #include <windows.h>
 #else
@@ -37,11 +41,13 @@ inline void NameThread(const char* name) {  // at most 15 characters on Linux
 // four little cores, one pipeline compile took 16 s on average and up to 187 s).
 inline void PinBackgroundThread(int nice = 10) {
 #if defined(__ANDROID__)
-  const int n = int(sysconf(_SC_NPROCESSORS_CONF));
-  if (n >= 4) {
+  // The little cores of the measured CPU layout (device_plan), so this follows the phone's real
+  // clusters instead of a fixed half of the CPU numbers.
+  const auto& little = cpuplan::Current().little_cpus;
+  if (!little.empty()) {
     cpu_set_t set;
     CPU_ZERO(&set);
-    for (int i = 0; i < n / 2; i++) CPU_SET(i, &set);
+    for (int c : little) CPU_SET(c, &set);
     sched_setaffinity(0, sizeof(set), &set);
   }
   setpriority(PRIO_PROCESS, 0, nice);

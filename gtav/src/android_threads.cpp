@@ -23,6 +23,10 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
+#include "native/device_plan.h"
+
+namespace cpuplan = gtav::native::cpuplan;
+
 // The game's main thread does most of a frame's work (it waits ~20% of the time on an S23 FE;
 // the renderer and the other game threads wait far more), but the scheduler ran it on the little
 // cores ~45% of the time and never on the prime core. The renderer's threads keep to the middle
@@ -100,11 +104,37 @@ std::atomic<int> gtav_android_record_tid{0};  // set by the record thread (rende
 
 namespace {
 
-bool SetAffinity(int tid, int first, int last) {
+bool SetAffinityMask(int tid, uint32_t want) {
   cpu_set_t set;
   CPU_ZERO(&set);
-  for (int i = first; i <= last; i++) CPU_SET(i, &set);
+  for (int i = 0; i < 32; i++)
+    if (want & (1u << i)) CPU_SET(i, &set);
   return sched_setaffinity(tid, sizeof(set), &set) == 0;
+}
+
+// CPU masks of the measured layout (device_plan): little, big, middle (big without the prime core)
+// and the prime core. When a list is empty the old half-of-the-CPUs fallback is used.
+struct CoreMasks {
+  uint32_t all, little, big, middle, prime;
+};
+CoreMasks Masks(int n) {
+  CoreMasks m{};
+  m.all = n >= 32 ? ~0u : (1u << n) - 1;
+  const auto& t = cpuplan::Current();
+  auto to_mask = [&](const std::vector<int>& cpus, int fallback_first, int fallback_last) {
+    uint32_t mask = 0;
+    for (int c : cpus)
+      if (c >= 0 && c < n && c < 32) mask |= 1u << c;
+    if (!mask)
+      for (int i = std::max(0, fallback_first); i <= fallback_last && i < n && i < 32; i++) mask |= 1u << i;
+    return mask;
+  };
+  m.little = to_mask(t.little_cpus, 0, n / 2 - 1);
+  m.big = to_mask(t.big_cpus, n / 2, n - 1);
+  m.middle = to_mask(t.middle_cpus, n / 2, n - 2);
+  if (!m.middle) m.middle = m.big;
+  m.prime = t.prime_cpu >= 0 && t.prime_cpu < n && t.prime_cpu < 32 ? 1u << t.prime_cpu : 1u << (n - 1);
+  return m;
 }
 
 // Where the threads of the process other than `main` may run: the game's own threads on the
@@ -118,8 +148,9 @@ struct Managed {
 std::unordered_map<int, Managed> g_managed;  // pinner thread only
 
 void ApplyThreadPolicy(int main, int n, bool exclusive, bool guest_big) {
-  const uint32_t all = n >= 32 ? ~0u : (1u << n) - 1, prime = 1u << (n - 1);
-  const uint32_t upper = all & ~((1u << (n / 2)) - 1);
+  const CoreMasks masks = Masks(n);
+  const uint32_t all = masks.all, prime = masks.prime;
+  const uint32_t upper = masks.big;  // the performance cores (guest_big: off the little cores)
   DIR* dir = opendir("/proc/self/task");
   if (!dir) return;
   while (dirent* e = readdir(dir)) {
@@ -172,7 +203,8 @@ void PlaceBackgroundThreads(const char* name, int n, bool on) {
     }
     if (std::strncmp(comm, name, std::strlen(name)) != 0) continue;
     const int tid = std::atoi(e->d_name);
-    SetAffinity(tid, 0, on ? n / 2 - 1 : n - 1);
+    const CoreMasks masks = Masks(n);
+    SetAffinityMask(tid, on ? masks.little : masks.all);
     setpriority(PRIO_PROCESS, id_t(tid), on ? 10 : 0);
   }
   closedir(dir);
@@ -237,7 +269,11 @@ void PlaceThreads(int main, int n, const Roles& r) {
       if (setpriority(PRIO_PROCESS, id_t(tid), nice) == 0) p.nice = nice;
       else if (audio) REXLOG_WARN("[android] audio thread {} nice {} refused (errno {})", tid, nice, errno);
     }
-    if (p.cores != cores && SetAffinity(tid, cores ? n / 2 : 0, cores == 2 ? n - 2 : n - 1)) p.cores = cores;
+    if (p.cores != cores) {
+      const CoreMasks masks = Masks(n);
+      const uint32_t want = cores == 0 ? masks.all : cores == 2 ? masks.middle : masks.big;
+      if (SetAffinityMask(tid, want)) p.cores = cores;
+    }
   }
   closedir(dir);
 }
@@ -307,7 +343,11 @@ const bool g_main_pinner = [] {
       const int record_want = std::clamp(REXCVAR_GET(gtav_android_record_cores), 0, 3);
       if (const int rt = gtav_android_record_tid.load(std::memory_order_relaxed);
           rt && (rt != record_tid || record_want != record_cores)) {
-        if (SetAffinity(rt, record_want == 1 || record_want == 3 ? n - 1 : n / 2, record_want == 0 ? n - 2 : n - 1)) {
+        const CoreMasks masks = Masks(n);
+        const uint32_t want_mask = record_want == 0 ? masks.middle
+                                  : record_want == 2 ? masks.big
+                                                     : masks.prime;  // 1 or 3
+        if (SetAffinityMask(rt, want_mask)) {
           REXLOG_INFO("[android] record thread {} on {}", rt,
                       record_want == 0 ? "the middle cores" : record_want == 2 ? "the middle and prime cores" : "the prime core");
           record_tid = rt, record_cores = record_want;
@@ -322,7 +362,9 @@ const bool g_main_pinner = [] {
       if (exclusive || guest_big || policy) ApplyThreadPolicy(tid, n, exclusive, guest_big);
       policy = exclusive || guest_big;
       if (want == pinned) continue;
-      if (!(want == 1 ? SetAffinity(tid, n - 1, n - 1) : want == 2 ? SetAffinity(tid, n / 2, n - 2) : SetAffinity(tid, 0, n - 1))) {
+      const CoreMasks masks = Masks(n);
+      const uint32_t main_mask = want == 1 ? masks.prime : want == 2 ? masks.middle : masks.all;
+      if (!SetAffinityMask(tid, main_mask)) {
         tid = 0;  // gone (or a new run of it): look it up again
         continue;
       }

@@ -50,6 +50,7 @@
 #include <thread>
 
 #include "thread_name.h"
+#include "device_plan.h"
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -1166,7 +1167,7 @@ class PipelineCompiler {
       // missing from frame 3049 to 8452, the street transition piled up 1900 skipped draws). With
       // a worker per little core a free slot is left for the fast pipelines while the heavy ones
       // compile (the workers are still off the game's fast cores, nice 0 over the translators).
-      const int kWorkers = std::clamp(int(std::thread::hardware_concurrency()) / 2, 3, 6);
+      const int kWorkers = cpuplan::CurrentPlan().pipeline_workers;  // one per little core (3 to 6)
 #else
       constexpr int kWorkers = 3;
 #endif
@@ -2035,13 +2036,13 @@ class HashPool {
 #ifdef _WIN32
         SetThreadDescription(GetCurrentThread(), L"Native hash");
 #elif defined(__ANDROID__)
-        // The lower half of the CPU numbers are the little cores: the big ones stay with the game
-        // and the renderer (pinned there). A slow worker costs nothing: the render thread hashes
-        // whatever is not ready when it gets there.
-        if (int n = int(sysconf(_SC_NPROCESSORS_CONF)); n >= 4) {
+        // The little cores of the measured CPU layout (device_plan): the big ones stay with the
+        // game and the renderer (pinned there). A slow worker costs nothing: the render thread
+        // hashes whatever is not ready when it gets there.
+        if (const auto& little = cpuplan::Current().little_cpus; !little.empty()) {
           cpu_set_t set;
           CPU_ZERO(&set);
-          for (int i = 0; i < n / 2; i++) CPU_SET(i, &set);
+          for (int c : little) CPU_SET(c, &set);
           sched_setaffinity(0, sizeof(set), &set);
         }
 #endif

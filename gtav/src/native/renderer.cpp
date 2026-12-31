@@ -10,6 +10,7 @@
 #include "menu.h"
 #include "controls.h"
 #include "gpu_profile.h"
+#include "device_plan.h"
 #include "paths.h"
 #include "shader_compiler.h"
 
@@ -155,24 +156,24 @@ extern bool g_colorInputAttachments;
 #ifdef __ANDROID__
 extern std::atomic<int> gtav_android_record_tid;  // android_threads.cpp
 #endif
-static void PinToBigCores() {
-  int n = int(sysconf(_SC_NPROCESSORS_CONF));
-  if (n < 4) return;
+static void PinToCores(const std::vector<int>& cpus) {
+  if (cpus.empty()) return;
   cpu_set_t set;
   CPU_ZERO(&set);
-  for (int i = n / 2; i < n - 1; i++) CPU_SET(i, &set);
+  for (int c : cpus) CPU_SET(c, &set);
   sched_setaffinity(0, sizeof(set), &set);
 }
+// The measured CPU layout (device_plan): the performance cores without the prime one (the game's
+// main thread gets that), or all performance cores when there is only the prime core.
+static void PinToBigCores() {
+  const auto& t = cpuplan::Current();
+  PinToCores(!t.middle_cpus.empty() ? t.middle_cpus : t.big_cpus);
+}
 // The record workers (--gtav_native_record_worker_cores): 0 with the render thread on the big
-// cores, 1 on the little ones (the lower half of the CPU numbers), 2 wherever the scheduler puts them.
+// cores, 1 on the little ones, 2 wherever the scheduler puts them.
 static void PinToCores(int where) {
-  int n = int(sysconf(_SC_NPROCESSORS_CONF));
-  if (n < 4) return;
   if (where == 0) return PinToBigCores();
-  cpu_set_t set;
-  CPU_ZERO(&set);
-  for (int i = 0; i < (where == 1 ? n / 2 : n); i++) CPU_SET(i, &set);
-  sched_setaffinity(0, sizeof(set), &set);
+  if (where == 1) return PinToCores(cpuplan::Current().little_cpus);
 }
 #else
 static void PinToBigCores() {}

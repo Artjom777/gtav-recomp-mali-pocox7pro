@@ -7,6 +7,7 @@
 #include "controls.h"
 #include "../bug_report.h"
 #include "gpu_profile.h"
+#include "device_plan.h"
 #include "shader_compiler.h"
 
 #include "paths.h"
@@ -109,8 +110,10 @@ constexpr int kSettingsVersion = 8;
 // instead of one fixed phone, so every phone starts at the fastest safe setup. No graphics
 // setting, resolution, frame generation, sun shadow or reflection setting is touched here.
 std::string AutoDeviceId() {
-  const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
-  return fmt::format("{}-{}c", gpu::Current().id, cores);
+  // The device id now carries the measured CPU layout too (clusters and max clock), so a phone
+  // whose CPU changes gets its plan again.
+  const auto& t = cpuplan::Current();
+  return fmt::format("{}-{}-{}", gpu::Current().id, std::max(1, t.cores), t.layout);
 }
 void ApplyAutoPerformance(const char* why);  // defined after SetBool / kFastGpuLag below
 #endif
@@ -187,7 +190,10 @@ constexpr const char* kSafeGpuLag = "6";
 constexpr const char* kFastGpuLag = "4";
 
 #if defined(__ANDROID__)
-void ApplyAutoPerformance(const char* why) {
+// DISABLED 12-31 (asked: "parameters of the distribution by algorithm, not by script"): the old
+// scripted distribution (core-count thresholds and the POCO defaults) is kept here but is no
+// longer called. ApplyAutoPerformance below uses the device_plan algorithm instead.
+[[maybe_unused]] void ApplyScriptedPerformance(const char* why) {
   const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
   const auto& p = gpu::Current();
   // Record workers cut the recording time on the big cores (measured on an S23 FE of the same
@@ -205,6 +211,27 @@ void ApplyAutoPerformance(const char* why) {
   rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", kFastGpuLag);
   REXLOG_INFO("[native] auto performance ({}): device {} ({}) cores {} -> record threads {}, hash threads {}",
               why, AutoDeviceId(), gpu::FamilyName(p.family), cores, workers, hash_threads);
+}
+
+// Parameters of the performance distribution by the device_plan algorithm: measured CPU clusters
+// (big / little cores and their clocks) decide the record workers and hash threads, so every
+// modern phone gets its own plan instead of a fixed table.
+void ApplyAutoPerformance(const char* why) {
+  const auto& t = cpuplan::Current();
+  const auto& plan = cpuplan::CurrentPlan();
+  const auto& p = gpu::Current();
+  rex::cvar::SetFlagByName("gtav_native_record_workers", std::to_string(plan.record_workers));
+  rex::cvar::SetFlagByName("gtav_native_hash_threads", std::to_string(plan.hash_threads));
+  // Phones compile a new pipeline in ~150 ms: build them in the background (the draw is skipped
+  // and the held frame keeps the picture complete, see HoldFront), and let the emulated GPU
+  // trail the game by the fast 4 ms.
+  SetBool("gtav_native_async_pipelines", plan.async_pipelines);
+  rex::cvar::SetFlagByName("gpu_skip_rendering_lag_ms", kFastGpuLag);
+  REXLOG_INFO("[native] auto performance ({}): device {} ({}) cpu [{}] cores {} big {} little {} prime {} "
+              "score {:.2f} -> record threads {}, hash threads {}, pipeline workers {}, shader workers {}",
+              why, AutoDeviceId(), gpu::FamilyName(p.family), t.layout, t.cores, t.big_cpus.size(),
+              t.little_cpus.size(), t.prime_cpu, t.score, plan.record_workers, plan.hash_threads,
+              plan.pipeline_workers, plan.shader_workers);
 }
 #endif
 

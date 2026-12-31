@@ -1481,3 +1481,33 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
   `PLUME_SDL3_VULKAN_ENABLED`, `GTAV_MENU_PHONE=1`, `GTAV_HAVE_ZEROFG=1`), rc=0; the Android build
   of `renderer.cpp` on the host still hits the known `rex/chrono` header conflict (no Android-only
   line added there). Not checked: APK, phone, real fps, black frames.
+
+## 12-31 (3): the performance distribution is an algorithm, not a script
+
+- User 31-12: the distribution parameters must come from an algorithm, not a script; an
+  effective algorithm that works on all modern, sufficiently powerful Android phones; disable the
+  scripted distribution fully but do not delete it (the user will say when the algorithm is good).
+- New `gtav/src/native/device_plan.h/.cpp` (added to `gtav/CMakeLists.txt`): reads the phone's CPU
+  clusters from sysfs (`/sys/devices/system/cpu/present`, `cpuN/cpufreq/cpuinfo_max_freq`), groups
+  cores by max clock (a drop of more than 5% starts a slower cluster), takes the slowest cluster
+  as the efficiency cores and the rest as the performance cores. From the measured layout:
+  record workers = spare performance cores (performance cores - 2 for the game's main and render
+  threads, 0 to 3; 0 below 6 cores or capacity score < 4), hash threads = little cores - 1
+  (1 to 4), pipeline workers = little cores (3 to 6), shader workers = max(2, cores / 2). Clock
+  not readable -> homogeneous plan from the core count. `score` = total capacity in fastest-core
+  units; `layout` = e.g. `1+3+4@3250` for logging.
+- `menu.cpp`: `ApplyAutoPerformance` now uses `cpuplan::CurrentPlan()`; the old scripted
+  version (core thresholds and POCO defaults) is kept in the file as `ApplyScriptedPerformance`,
+  not called. `auto_device` includes the measured layout (`<profile>-<cores>-<layout>`), so a
+  changed CPU gets its plan again. Log: `auto performance (...): device ... cpu [1+3+4@3250] cores
+  8 big 4 little 4 prime 7 score 6.35 -> record threads 2, hash threads 3, pipeline workers 4,
+  shader workers 4`.
+- Thread placement also uses the measured clusters instead of the fixed halves of the CPU
+  numbers: `thread_name.h` `PinBackgroundThread`, `backend.cpp` hash pool and pipeline workers,
+  `renderer.cpp` `PinToBigCores`/`PinToCores`, `shader_compiler.cpp` workers, `android_threads.cpp`
+  main/record/job/audio/background masks (`Masks()` with the old half-of-CPUs masks as fallback).
+- Examples checked with a host test of `Compute`: POCO X7 Pro layout `1+3+4@3250` -> 2/3/4/4;
+  S23 FE `1+3+4@2800` -> 2/3/4; 8-core `4+4@2400` -> 2/3; 6-core `2+4@2600` -> 0/3/4; homogeneous
+  8-core -> 2/3/4. Host syntax checks: `device_plan.cpp` (with test) rc=0, `android_threads.cpp`
+  rc=0, `backend.cpp`, `renderer.cpp`, `menu.cpp`, `shader_compiler.cpp` rc=0 (host); Android
+  `menu.cpp` check shows only the known `rex/chrono` header conflict. Not checked: APK, phone.

@@ -81,6 +81,7 @@ set(GTAV_SOURCES
     src/native/d3d_hooks.cpp
     src/native/renderer.cpp
     src/native/gpu_profile.cpp
+    src/native/device_plan.cpp
     src/native/shaders.cpp
     src/native/menu.cpp
     src/native/controls.cpp

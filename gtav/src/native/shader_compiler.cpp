@@ -14,6 +14,7 @@
 #include "spirv_stamp.h"
 #include "paths.h"
 #include "thread_name.h"
+#include "device_plan.h"
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -370,7 +371,11 @@ void Enqueue(const std::string& name) {
     // machines with more cores get more (a third of them).
     // A first launch compiles all ~3,600 while the game boots and draws wait for them: half the
     // threads (a Steam Deck's 2 workers at a third took minutes).
+#if defined(__ANDROID__)
+    int workers = cpuplan::CurrentPlan().shader_workers;  // from the measured CPU layout (at least 2)
+#else
     int workers = std::max(2, int(std::thread::hardware_concurrency()) / 2);
+#endif
     for (int i = 0; i < workers; i++) std::thread(Worker).detach();
   }
   g_queue.push_back(name);
