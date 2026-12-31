@@ -8,10 +8,12 @@
 //     about 40% of the work of a big core per clock). This checks how powerful the phone is,
 //     not just how many cores it has: tier low < 7, mid 7-12, high >= 12.
 //   - record workers: the parallel draw recording needs spare big cores. Two big cores stay with
-//     the game's main and render threads, one more for each worker (cap 3), and never more than
-//     cores - 3. Low-power phones (power < 8) record on the render thread alone. One further
-//     spare fast core is offered as record_workers_max: the renderer adds it only while the run
-//     shows that recording sets the frame, and takes it away when it does not.
+//     the game's main and render threads, one more for each worker (cap 4), and never more than
+//     cores - 3. Low-power phones (power < 8) start with recording on the render thread alone.
+//     The plan gives a band the renderer tunes from the measured frame (record_workers_min ..
+//     record_workers_max): every spare fast core beyond the main thread can join the recording
+//     while it sets the frame, and any of them is given back to the game (down to 0) while the
+//     game's threads or the GPU set the frame.
 //   - hash threads: one per little core minus one (the renderer keeps a core free for its own
 //     hashing), 1 to 4; the tier caps it (mid 2, low 1).
 //   - pipeline and shader compilers: on the little cluster (one per little core, 2 to 6).
@@ -232,6 +234,7 @@ Plan Compute(const Topology& t) {
   p.shader_workers = std::clamp(cores / 2, 2, 8);
   if (cores < 4) {
     p.record_workers = 0;
+    p.record_workers_min = 0;
     p.record_workers_max = 0;
     p.hash_threads = 0;
     p.pipeline_workers = std::max(1, cores / 2);
@@ -243,7 +246,7 @@ Plan Compute(const Topology& t) {
   const int slow = std::max(1, cores - fast);
   // Two big cores stay with the game's main and render threads; every big core beyond them
   // records a chunk of the frame in parallel (up to three, and never more than cores - 3).
-  p.record_workers = std::clamp(fast - 2, 0, 3);
+  p.record_workers = std::clamp(fast - 2, 0, 4);
   p.record_workers = std::min(p.record_workers, std::max(0, cores - 3));
   if (p.power < 8.0) p.record_workers = 0;
   // One hash worker per little core minus one (1 to 4).
@@ -266,10 +269,17 @@ Plan Compute(const Topology& t) {
   // recording is the limit (renderer.cpp TuneRecordWorkers measures record ms against the frame
   // interval and gives the core back to the game when it is not). Phones of the low tier and
   // phones whose recording already uses every capped worker get no extra (max == baseline).
+  // Adaptive band: the renderer moves the record workers inside it from the measured frame
+  // (renderer.cpp TuneRecordWorkers). The floor is the render thread alone (0) for every tier:
+  // when the game's own threads are behind, the fast cores go back to the game.
+  p.record_workers_min = 0;
   p.record_workers_max = p.record_workers;
   if (p.record_workers > 0 && p.tier > 0) {
-    const int spare = std::min(std::clamp(fast - 1, 0, 3), std::max(0, cores - 3));
-    const int cap = p.tier == 1 ? 2 : 3;
+    // Every fast core except the prime (the game's main thread) and the render thread can join
+    // the recording, at most 4 (3 keeps one core per frame stage on most phones; bigger phones
+    // get 4).
+    const int spare = std::min(std::clamp(fast - 1, 0, 4), std::max(0, cores - 3));
+    const int cap = p.tier == 1 ? 2 : 4;
     p.record_workers_max = std::max(p.record_workers, std::min(spare, cap));
   }
   return p;

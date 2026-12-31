@@ -2085,6 +2085,7 @@ class Renderer {
     slot_ = (slot + 1) % Backend::kFramesInFlight;
     auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
     timing_.Add(ms(record_end - record_start), ms(wait_end - wait_start));
+    tune_.record_sum += ms(record_end - record_start);
     last_record_ms_ = ms(record_end - record_start);
     last_record_cpu_ms_ = record_cpu_end - record_cpu_start;
     ab_slot_phase_[slot] = ab_phase_;
@@ -2100,7 +2101,7 @@ class Renderer {
     last_present_ = present_end;
     // Frame interval of this window, for TuneRecordWorkers (the share of the frame the record
     // thread spends recording). A gap over 500 ms is a resume or a load screen, not a frame.
-    if (interval > 0.0 && interval < 500.0) timing_.interval_sum += interval, timing_.interval_n++;
+    if (interval > 0.0 && interval < 500.0) tune_.interval_sum += interval, tune_.interval_n++;
     // (the warm-up's compiles count too: after an install the cache was otherwise saved only once
     // the frame itself had compiled something)
     if (backend_ok_) MaybeSavePipelineCache(backend_.LastStats().pipelines_created + backend_.TakeWarmCompiled());
@@ -2243,30 +2244,48 @@ class Renderer {
     }
   }
 
-  // Adaptive record workers (31-12, asked: the performance distribution by algorithm, not by
-  // script, and higher fps): device_plan gives the baseline that every phone of its measured
-  // class gets. The run then checks itself: while the record thread spends 60% or more of the
-  // frame interval recording draws and the plan has a spare fast core (record_workers_max), one
-  // more worker joins the recording; when the recording falls to 35% or less of the frame (the
-  // GPU or the game's own threads set the frame, so the extra worker only takes a core from the
-  // game) it goes back. Never below the plan's baseline, so the agreed defaults stay. The gap
-  // between 35% and 60% is hysteresis: no change back and forth.
+  // Adaptive frame work (31-12, asked: the performance distribution by algorithm, not by
+  // script, and higher fps on any phone): device_plan gives the baseline that every phone of
+  // its measured CPU class starts with, and a band [record_workers_min, record_workers_max].
+  // The run then tunes the record workers inside that band from its own measured frame, every
+  // 90 presented frames (~3 s at 30 fps):
+  //   record >= 55% of the frame  -> recording sets the frame: one more worker joins (up to max);
+  //   render idle >= 30%          -> the game's own threads are behind: one worker's fast core
+  //                                  goes back to the game (down to min = 0);
+  //   record <= 25%               -> the GPU sets the frame and the record does not need the
+  //                                  worker: give back the ones above the baseline;
+  //   otherwise                   -> hysteresis, no change.
+  // Two windows in a row must agree on the direction, so a scene change does not flip the count
+  // back and forth. Only Android; no graphics setting, resolution, frame generation or preset is
+  // touched, and the saved file keeps the plan's baseline.
   void TuneRecordWorkers() {
 #if defined(__ANDROID__)
     const auto& plan = gtav::native::cpuplan::CurrentPlan();
-    if (plan.record_workers_max <= plan.record_workers) return;
-    if (timing_.n < 60 || timing_.interval_n < 60) return;
-    const double frame = timing_.interval_sum / timing_.interval_n;
-    const double record = timing_.record_sum / timing_.n;
-    if (frame <= 0.0) return;
+    if (plan.record_workers_max <= plan.record_workers_min) return;
+    if (tune_.n < 45 || tune_.interval_n < 45) return;
+    const double frame = tune_.interval_sum / tune_.interval_n;
+    const double record = tune_.record_sum / tune_.n;
+    const double idle = tune_.idle_sum / tune_.n;
+    if (frame <= 0.0 || record <= 0.0) return;
     const int cur = REXCVAR_GET(gtav_native_record_workers);
-    int want = cur;
-    if (record >= 0.60 * frame && cur < plan.record_workers_max) want = cur + 1;
-    else if (record <= 0.35 * frame && cur > plan.record_workers) want = cur - 1;
-    if (want == cur) return;
+    int want = cur, dir = 0;
+    if (record >= 0.55 * frame && cur < plan.record_workers_max) {
+      want = cur + 1, dir = 1;
+    } else if (idle >= 0.30 * frame && cur > plan.record_workers_min) {
+      want = cur - 1, dir = -1;
+    } else if (record <= 0.25 * frame && cur > plan.record_workers) {
+      want = cur - 1, dir = -1;
+    }
+    if (want == cur || dir != tune_dir_) {
+      tune_dir_ = want == cur ? 0 : dir;  // need the same direction twice in a row
+      return;
+    }
+    tune_dir_ = 0;
     rex::cvar::SetFlagByName("gtav_native_record_workers", std::to_string(want));
-    REXLOG_INFO("[native] record workers {} -> {}: recording {:.1f} ms of a {:.1f} ms frame (plan {}, max {})", cur,
-                want, record, frame, plan.record_workers, plan.record_workers_max);
+    REXLOG_INFO("[native] record workers {} -> {}: recording {:.1f} ms, render idle {:.1f} ms of a {:.1f} ms frame "
+                "(plan {} in {}..{})",
+                cur, want, record, idle, frame, plan.record_workers, plan.record_workers_min,
+                plan.record_workers_max);
 #endif
   }
 
@@ -2298,6 +2317,7 @@ class Renderer {
         cv_.wait(lock, [this] { return !queue_.empty(); });
         last_idle_ms_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - idle_start).count();
         timing_.idle_sum += last_idle_ms_;
+        tune_.idle_sum += last_idle_ms_;
         frame = std::move(queue_.front());
         queue_.pop_front();
       }
@@ -2320,6 +2340,7 @@ class Renderer {
         std::lock_guard lock(mutex_);
         Recycle(std::move(frame));
       }
+      tune_.n++;
       if (++presented % 300 == 0) {
         REXLOG_INFO("[native] presented {} frames (guest frame {}, dropped {}): record avg {:.2f} max {:.2f} ms, "
                     "wait for slot avg {:.2f} max {:.2f} ms",
@@ -2349,8 +2370,11 @@ class Renderer {
         }
         plume::g_statRenderPasses = 0, plume::g_statBarriers = 0, plume::g_statLoadClears = 0;
         plume::g_statClearsInPass = 0, plume::g_statClearsPartial = 0;
-        TuneRecordWorkers();
         timing_ = {};
+      }
+      if (++tune_frames_ % 90 == 0) {
+        TuneRecordWorkers();
+        tune_ = {};
       }
     }
   }
@@ -2490,8 +2514,6 @@ class Renderer {
   struct Timing {  // render thread, per 300 presented frames
     double record_sum = 0, record_max = 0, gpu_sum = 0, gpu_max = 0;
     double gpu_frame_sum = 0, gpu_gap_sum = 0;
-    double interval_sum = 0;  // present-to-present ms, for TuneRecordWorkers
-    uint32_t interval_n = 0;
     uint32_t gpu_frames = 0;
     double acquire_sum = 0, submit_sum = 0, present_sum = 0, idle_sum = 0;
     double replay_wait_sum = 0;  // --gtav_native_record_thread: the render thread waited for the replay
@@ -2501,6 +2523,14 @@ class Renderer {
       record_max = std::max(record_max, record), gpu_max = std::max(gpu_max, gpu);
     }
   } timing_;
+  // Adaptive record workers (TuneRecordWorkers): its own 90-frame window, so the 300-frame log
+  // block keeps its numbers.
+  struct Tune {
+    double record_sum = 0, interval_sum = 0, idle_sum = 0;
+    uint32_t n = 0, interval_n = 0;
+  } tune_;
+  uint64_t tune_frames_ = 0;
+  int tune_dir_ = 0;  // last direction, to require two windows in a row
   uint32_t slow_gpu_tables_ = 0;  // --gtav_native_slow_gpu_ms tables taken this run
   std::thread thread_;
 

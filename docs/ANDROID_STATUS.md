@@ -1562,3 +1562,31 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
     `renderer.cpp`, `menu.cpp`: rc=0. Host test of `Compute`: POCO 1+3+4@3250 -> 2/3 (max 3);
     8-core 4+4@2400 -> 2/3; 6-core 2+4@2600 -> 2/2; 8-core 1.5 GHz -> 0/0; 10-core 2+4+4@3000
     -> 3/3. Not checked: APK, phone, real fps.
+
+## 12-31 (6): the adaptive algorithm works on any phone and both ways
+
+- User 31-12: the algorithm must be universally effective and raise fps further (the scripted
+  table stays disabled).
+- The plan is now a band the renderer tunes from the measured frame, not a one-way top:
+  `Plan::record_workers_min` (0 on every tier) .. `Plan::record_workers_max`. Baseline
+  `record_workers = clamp(fast - 2, 0, 4)` and max = every spare fast core beyond the prime and
+  the render thread (`min(fast - 1, cores - 3)`, cap 4 on the high tier, 2 on mid; POCO X7 Pro
+  stays 2..3, a 10/12-core phone gets up to 4).
+- `renderer.cpp` `TuneRecordWorkers` now runs on its own 90-frame window (~3 s at 30 fps,
+  `tune_`, `tune_frames_`) and needs 45 samples:
+  - record >= 55% of the frame interval -> recording sets the frame: +1 worker (to max);
+  - render idle >= 30% of the frame -> the game's own threads are behind: -1 worker (down to
+    min 0), the fast core goes back to the game;
+  - record <= 25% of the frame -> the GPU sets the frame: -1 worker above the baseline only;
+  - in between: hysteresis, no change.
+  Two windows in a row must agree on the direction (`tune_dir_`), so a scene change does not
+  flip the count. Only Android; no graphics setting, resolution, frame generation, preset or
+  saved default is touched (the saved file keeps the plan's baseline; `ApplyAutoPerformance`
+  still sets 2 on the POCO).
+- `menu.cpp`: log `record threads 2 (adaptive 0..3)`.
+- Checks here: host `g++ -std=c++23 -fsyntax-only` for `menu.cpp` and `renderer.cpp`: rc=0 (the
+  NDK is gone from the box, so the `__ANDROID__` body was checked separately against stubs).
+  Host test of `Compute`: POCO 1+3+4@3250 -> 2 [0..3]; 8c 4+4@2400 -> 2 [0..2]; 6c 2+4@2600 ->
+  2 [0..2]; 8c 1.5 GHz -> 0 [0..0]; 10c 2+4+4@3000 -> 4 [0..4]; 12c 6+6@3200 -> 4 [0..4].
+  Host test of the tuner logic (record-bound -> 3, GPU-bound -> 2, game-bound -> 0, middle ->
+  held, alternating windows -> no change): all as expected. Not checked: APK, phone, real fps.
