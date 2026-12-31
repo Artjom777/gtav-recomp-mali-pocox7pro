@@ -1446,3 +1446,38 @@ wait no longer spins (poll sentinel woke it), controller pumping rate-limited.
 - Defaults on the POCO X7 Pro stay the agreed ones (scale 1.5, frame gen on, record workers 2,
   Max performance). Checked here: `g++ -fsyntax-only -std=c++23` for `backend.cpp` and `menu.cpp`
   (host). Not checked: APK, phone, real fps.
+
+## 12-31 (2): the hold freezes the game; generated frames copy the held picture; leaks and black frames
+
+- User report 31-12: fps still low during the frame pause (hold), the game must freeze during it,
+  black frames appear; asks to fix all and look for memory leaks.
+- `renderer.cpp` `Submit`: while the last complete frame is repeated (`Backend::Held()`), the game
+  waits at its next frame until the lost draws are ready (outstanding pipeline compiles
+  `Backend::PreparingPipelines()` and `PendingShaders()` are 0): the picture stays on the last
+  complete frame, the game does not run on under a frozen picture and no frames are rendered into
+  a held screen. The render thread and the compile workers keep going; an 8 s cap only guards a
+  compile that never finishes. Log: `frame hold: the game waits N ms for P pipelines and S shaders`.
+- `renderer.cpp` frame generation: while held, every generated frame is a copy of the frozen
+  picture from this frame's history (`Blit(gen_desc_[gen_cur_])`) instead of ZeroFG/blend on two
+  identical frames: no GPU time wasted on optical flow for nothing (fps during the hold), no black
+  in-between pictures, multiplier unchanged (x2/x3/x4 still get every frame). ZeroFG is not called
+  during the hold; the next real pair re-prepares it (sequence gap is handled by ZeroFG).
+- `backend.cpp` black-frame protection: `HoldFront` recreates the held texture with a descriptor
+  and view of its own; the old texture, view and descriptor stay alive for the frames still on the
+  GPU (rebinding the same descriptor slot at record time made an in-flight frame sample the new,
+  still unwritten texture after a size/format change). Same fix for a cached guest texture whose
+  host format changed. `lost draws` log is rate-limited (first 8, then every 100) and
+  `PreparingTextures` only reports textures when the hold is for textures (0 on Android).
+- Leaks: `Backend::ForgetTexture` drops the remembered layout of renderer-owned textures;
+  `DropGenHistory` calls it for both frame generation history textures (every resize/surface
+  rebuild left two stale entries in `layouts` for good, and a reused pointer could inherit the
+  wrong layout). `held_view` is retired through `dead_views`. Re-checked as bounded: `ubo_sets`
+  (upload-ring chunk buffers are persistent, so the map is bounded), `layouts` (erased with every
+  destroyed texture), `pending_writebacks` (cleared per frame), shader/intake sets, capture maps.
+- Not changed: render scale 1.5, frame generation on by default (ZeroFG x2, full size, x2/x3/x4),
+  record workers 2, presets, menu, sound, the hold protection (a frame that lost draws is never
+  shown).
+- Checked here: `g++ -std=c++23 -fsyntax-only` for `backend.cpp` and `renderer.cpp` (host,
+  `PLUME_SDL3_VULKAN_ENABLED`, `GTAV_MENU_PHONE=1`, `GTAV_HAVE_ZEROFG=1`), rc=0; the Android build
+  of `renderer.cpp` on the host still hits the known `rex/chrono` header conflict (no Android-only
+  line added there). Not checked: APK, phone, real fps, black frames.

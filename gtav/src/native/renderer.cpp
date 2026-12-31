@@ -301,6 +301,27 @@ class Renderer {
 
   void Submit(FramePacket&& packet) {
     if (!started_.exchange(true)) thread_ = std::thread([this] { ThreadMain(); });
+    // Frame hold: while the last complete frame is repeated, the game is frozen at its next
+    // frame until the draws that were lost are ready (their pipelines compiled, their shaders
+    // translated). The picture stays on the last complete frame; the game does not run on under
+    // a frozen picture, and no frames are rendered into a held screen (the low fps of the hold).
+    // The render thread and the compile workers go on; the cap only guards a compile that never
+    // finishes (the hold itself is unchanged then).
+    if (backend_ok_ && backend_.Held()) {
+      const auto t0 = std::chrono::steady_clock::now();
+      for (;;) {
+        const uint32_t pipelines = backend_.PreparingPipelines();
+        const uint32_t shaders = PendingShaders();
+        if (!pipelines && !shaders) break;
+        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= 8000.0) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      static uint32_t logged = 0;
+      if (ms >= 50.0 && logged++ < 20)
+        REXLOG_INFO("[native] frame hold: the game waits {:.0f} ms for {} pipelines and {} shaders", ms,
+                    backend_.PreparingPipelines(), PendingShaders());
+    }
     {
       std::unique_lock lock(mutex_);
       space_cv_.wait(lock, [this] { return queue_.size() < kMaxQueuedFrames || failed_; });
@@ -1064,6 +1085,7 @@ class Renderer {
     for (int i = 0; i < 2; i++) {
       if (gen_desc_[i] && backend_ok_) backend_.ReleaseBlitTexture(gen_desc_[i]);
       gen_desc_[i] = 0;
+      if (gen_hist_[i] && backend_ok_) backend_.ForgetTexture(gen_hist_[i].get());
       gen_hist_view_[i].reset();
       gen_hist_[i].reset();
     }
@@ -1951,7 +1973,12 @@ class Renderer {
 #ifdef GTAV_HAVE_ZEROFG
     // Auto engine: ZeroFG when it starts on this GPU, else the blend below.
     bool zfg_use = false;
-    if (gen && REXCVAR_GET(gtav_native_frame_gen_engine) == 0)
+    // While the picture is held (the last complete frame is repeated) every generated frame is
+    // the same frozen picture: it is copied from this frame's history instead of running the
+    // optical-flow interpolation on two identical frames (GPU time for nothing, and no black
+    // in-between pictures). The multiplier is unchanged: x2/x3/x4 get their frames.
+    const bool front_held = backend_ok_ && backend_.Held();
+    if (gen && !front_held && REXCVAR_GET(gtav_native_frame_gen_engine) == 0)
       zfg_use = EnsureZeroFG(w, h, ZeroFGFurthest(gen_flow));
 #endif
     list_->end();
@@ -1999,9 +2026,13 @@ class Renderer {
         gen_list->setFramebuffer(framebuffers_[gen_images[k]].get());
         gen_list->setViewports(plume::RenderViewport(0, 0, float(w), float(h)));
         gen_list->setScissors(plume::RenderRect(0, 0, int32_t(w), int32_t(h)));
-        gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-        backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
-                             gen_weights[k], kSwapchainFormat);
+        if (front_held) {
+          backend_.Blit(gen_list, gen_desc_[gen_cur_], kSwapchainFormat);
+        } else {
+          gen_list->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+          backend_.BlendFrames(gen_list, gen_desc_[gen_cur_ ^ 1], gen_desc_[gen_cur_], 1.0f - gen_weights[k],
+                               gen_weights[k], kSwapchainFormat);
+        }
       }
       gen_list->barriers(plume::RenderBarrierStage::NONE,
                          plume::RenderTextureBarrier(gen_target, plume::RenderTextureLayout::PRESENT));

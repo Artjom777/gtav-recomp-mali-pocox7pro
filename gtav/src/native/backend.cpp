@@ -2420,6 +2420,7 @@ struct Backend::Impl {
   void ReleaseBlitTexture(uint32_t descriptor) {
     if (descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(descriptor);
   }
+  void ForgetTexture(RenderTexture* texture) { layouts.erase(texture); }
   void TransitionTexture(RenderCommandList* list, RenderTexture* texture, RenderTextureLayout layout) {
     Transition(list, texture, layout);
   }
@@ -2839,6 +2840,7 @@ struct Backend::Impl {
   uint32_t lost_pipeline = 0, lost_vs = 0, lost_ps = 0;
   uint32_t new_textures = 0;  // host textures created this frame (new guest textures; HoldFront waits)
   uint32_t held_new_textures = 0;  // new textures of the frame whose decode the hold is waiting on
+  uint32_t lost_logs = 0;  // rate limit of the per-frame 'lost draws' line (a long hold has many frames)
   double pipeline_wait_ms = 0;  // this frame's waits for background pipeline compiles
 
   // A draw whose pipeline is still compiling in the background waits for it while this frame's
@@ -4195,8 +4197,13 @@ struct Backend::Impl {
                   dec.width, dec.height, words[1] & 0x3F, frame);
     }
     if (t.texture && t.format != dec.format) {  // same guest texture, other host format: new texture
+      layouts.erase(t.texture.get());
       dead_textures.push_back(std::move(t.texture));
       dead_views.push_back(std::move(t.view));
+      // The old texture needs its own descriptor until the frames using it finished: reusing the
+      // slot here made them sample the new, not yet uploaded texture.
+      if (t.descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(t.descriptor);
+      t.descriptor = 0;
     }
     if (!t.texture) {
       new_textures++;
@@ -7510,9 +7517,14 @@ struct Backend::Impl {
   uint32_t shown_with_holes = 0;                     // frames shown with draws missing (the flicker count)
   RenderFormat held_format = RenderFormat::UNKNOWN;
   bool held_valid = false;
-  RenderTexture* HoldFront(RenderCommandList* list, ResolvedTexture& front, bool lost, uint32_t* descriptor) {
+  // True while the last presented frame was the repeated complete picture (read by the renderer's
+  // game thread: it freezes the game and copies generated frames from it).
+  std::atomic<bool> front_held{false};
+  RenderTexture* HoldFront(RenderCommandList* list, ResolvedTexture& front, bool lost, bool for_textures,
+                           uint32_t* descriptor) {
     if (!REXCVAR_GET(gtav_native_hold_lost_frames) || dumping) {
       held_valid = false;
+      front_held.store(false, std::memory_order_release);
       return nullptr;
     }
     // Protection against broken frames (28-12): a frame that lost draws (pipelines or shaders
@@ -7531,26 +7543,36 @@ struct Backend::Impl {
       REXLOG_INFO("[native] hold over: the last complete frame stayed up for {} frames, {:.0f} ms", held_run, held_ms);
     if (lost && held_valid) {
       if (!held_run++) held_since = now;
-      held_new_textures = new_textures;
+      held_new_textures = for_textures ? new_textures : 0;
       if (++held_frames <= 10 || held_frames % 100 == 0)
         REXLOG_INFO("[native] frame lost draws: showing the previous frame instead ({} so far)", held_frames);
       *descriptor = held_descriptor;
+      front_held.store(true, std::memory_order_release);
       return held.get();
     }
     held_run = 0;
+    front_held.store(false, std::memory_order_release);
     held_new_textures = 0;
     // Shown with draws missing (no complete frame yet): it is not kept as the frame to repeat.
     if (lost) return nullptr;
     if (!held || held_width != front.width || held_height != front.height || held_format != front.format) {
+      // The old texture, view and descriptor stay alive for the frames still on the GPU (the new
+      // texture gets a descriptor of its own): rebinding the same slot at record time made a
+      // frame in flight read the new, still unwritten texture (a black frame after a size or
+      // format change).
       if (held) {
         layouts.erase(held.get());
         dead_textures.push_back(std::move(held));
+        if (held_view) dead_views.push_back(std::move(held_view));
+        if (held_descriptor >= kFirstTextureDescriptor) pending_free_descriptors.push_back(held_descriptor);
+        held_descriptor = 0;
       }
       held = device->createTexture(
           RenderTextureDesc::Texture2D(Sz(front.width, front.scale), Sz(front.height, front.scale), 1, front.format));
       held_view = held->createTextureView(RenderTextureViewDesc::Texture2D(front.format));
-      if (!held_descriptor) held_descriptor = AllocDescriptor();
-      texture_set->setTexture(held_descriptor, held.get(), RenderTextureLayout::SHADER_READ, held_view.get());
+      held_descriptor = AllocDescriptor();
+      if (held_descriptor >= kFirstTextureDescriptor)
+        texture_set->setTexture(held_descriptor, held.get(), RenderTextureLayout::SHADER_READ, held_view.get());
       held_width = front.width, held_height = front.height, held_format = front.format;
     }
     Transition(list, front.texture.get(), RenderTextureLayout::COPY_SOURCE);
@@ -8182,10 +8204,15 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
   const int hold_textures_min = REXCVAR_GET(gtav_native_hold_new_textures_min);
   const bool hold_new_textures = hold_textures_min > 0 && s.new_textures >= uint32_t(hold_textures_min);
   const bool lost = s.lost_pipeline || s.lost_vs || s.lost_ps || hold_new_textures;
-  if (lost)
-    REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready, "
-                "{} new textures; first: {}",
-                f.index, s.lost_pipeline, s.lost_vs, s.lost_ps, s.new_textures, s.lost_first);
+  if (lost) {
+    if (s.lost_logs < 8 || s.lost_logs % 100 == 0)
+      REXLOG_INFO("[native] frame {} lost draws: {} pipelines compiling, {} vertex / {} pixel shaders not ready, "
+                  "{} new textures; first: {}",
+                  f.index, s.lost_pipeline, s.lost_vs, s.lost_ps, s.new_textures, s.lost_first);
+    s.lost_logs++;
+  } else {
+    s.lost_logs = 0;
+  }
   s.lost_pipeline = s.lost_vs = s.lost_ps = 0;
   s.pipeline_wait_ms = 0;
   s.lost_first.clear();
@@ -8217,7 +8244,7 @@ RenderTexture* Backend::Execute(const FramePacket& f, RenderCommandList* list, u
       uint32_t none[6] = {};
       s.DumpTexture(list, r->descriptor, uint32_t(r->format), r->width, r->height, 0xFFFF0000, 0xF0F0F0, none);
     }
-    if (RenderTexture* held = s.HoldFront(list, *r, lost, front_descriptor)) return held;
+    if (RenderTexture* held = s.HoldFront(list, *r, lost, hold_new_textures, front_descriptor)) return held;
     // The acceptance count for "no flicker": every frame that reached the screen incomplete.
     if (lost)
       REXLOG_INFO("[native] frame {} shown with missing draws ({} so far)", f.index, ++s.shown_with_holes);
@@ -8258,6 +8285,14 @@ uint32_t Backend::Preparing() const {
 }
 
 uint32_t Backend::PreparingTextures() const { return impl_->held_run ? impl_->held_new_textures : 0; }
+
+bool Backend::Held() const { return impl_->front_held.load(std::memory_order_acquire); }
+
+uint32_t Backend::PreparingPipelines() const {
+  return impl_->pipeline_compiler.outstanding.load(std::memory_order_acquire);
+}
+
+void Backend::ForgetTexture(plume::RenderTexture* texture) { impl_->layouts.erase(texture); }
 
 uint32_t Backend::TakeWarmCompiled() { return impl_->pipeline_warmer.TakeCompiled(); }
 

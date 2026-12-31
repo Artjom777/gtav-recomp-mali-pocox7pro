@@ -66,6 +66,10 @@ class Backend {
   // repeated, or the start-up warm-up of the last runs' pipelines is going); 0: nothing to show.
   uint32_t Preparing() const;
   uint32_t PreparingTextures() const;
+  // True while the last executed frame was the repeated complete picture (the frame hold).
+  bool Held() const;
+  // Background pipeline compiles still outstanding (0: every skipped draw's pipeline is built).
+  uint32_t PreparingPipelines() const;
   // Pipelines the warm-up compiled since the last call (for the pipeline cache save).
   uint32_t TakeWarmCompiled();
   // Times the next `frames` frames pass by pass (as --gtav_native_pass_gpu_times does) and logs the
@@ -97,6 +101,8 @@ class Backend {
   void ReleaseBlitTexture(uint32_t descriptor);  // freed with the next frame's deferred frees
   // Layout transition of one of those textures (the backend keeps its current layout).
   void TransitionTexture(plume::RenderCommandList* list, plume::RenderTexture* texture, plume::RenderTextureLayout layout);
+  // Drops the remembered layout of a renderer-owned texture that is about to be destroyed.
+  void ForgetTexture(plume::RenderTexture* texture);
   bool BlendFrames(plume::RenderCommandList* list, uint32_t descriptor_a, uint32_t descriptor_b, float weight_a,
                    float weight_b, plume::RenderFormat target_format);
 
